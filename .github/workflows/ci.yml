@@ -84,7 +84,7 @@ jobs:
         shell: bash
         run: |
           cargo build --lib --features vram
-          cargo test --lib --features vram --no-run
+          RUSTFLAGS="-A deref_nullptr" cargo test --lib --features vram --no-run
 
   linux:
     name: Build Linux
@@ -149,4 +149,4 @@ jobs:
       - name: Build hwcodec
         run: |
           cargo build --lib
-          cargo test --lib --no-run
+          RUSTFLAGS="-A deref_nullptr" cargo test --lib --no-run
