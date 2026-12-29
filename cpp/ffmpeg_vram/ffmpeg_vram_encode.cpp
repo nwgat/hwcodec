@@ -218,20 +218,49 @@ public:
       encode_texture_ = (ID3D11Texture2D *)mapped_frame_->data[0];
     } else {
       encode_texture_ = (ID3D11Texture2D *)frame_->data[0];
+      // Return the probe surface to the pool so encode() acquires a free slice each frame.
+      av_frame_unref(frame_);
     }
 
     return true;
   }
 
   int encode(void *texture, EncodeCallback callback, void *obj, int64_t ms) {
+    int out_array_slice = 0;
+    bool acquired_d3d11_frame = false;
+    if (c_->pix_fmt == AV_PIX_FMT_D3D11) {
+      av_frame_unref(frame_);
+      int ret = av_hwframe_get_buffer(c_->hw_frames_ctx, frame_, 0);
+      if (ret < 0) {
+        LOG_ERROR(std::string("av_hwframe_get_buffer failed, ret = ") +
+                  av_err2str(ret));
+        return ret;
+      }
+      frame_->color_range = c_->color_range;
+      frame_->color_primaries = c_->color_primaries;
+      frame_->color_trc = c_->color_trc;
+      frame_->colorspace = c_->colorspace;
+      frame_->chroma_location = c_->chroma_sample_location;
+      encode_texture_ = (ID3D11Texture2D *)frame_->data[0];
+      out_array_slice = (int)(intptr_t)frame_->data[1];
+      acquired_d3d11_frame = true;
+    }
 
-    if (!convert(texture))
+    if (!convert(texture, out_array_slice)) {
+      if (acquired_d3d11_frame)
+        av_frame_unref(frame_);
       return -1;
+    }
 
-    return do_encode(callback, obj, ms);
+    int ret = do_encode(callback, obj, ms);
+    if (acquired_d3d11_frame)
+      av_frame_unref(frame_);
+    return ret;
   }
 
   void destroy() {
+    if (native_)
+      native_->ResetOutputViews();
     if (pkt_)
       av_packet_free(&pkt_);
     if (frame_)
@@ -256,8 +285,10 @@ public:
   }
 
   int set_framerate(int framerate) {
-    c_->time_base = av_make_q(1, framerate);
-    c_->framerate = av_inv_q(c_->time_base);
+    if (framerate <= 0)
+      return -1;
+    // Keep c_->time_base at 1/1000 to match millisecond PTS values passed to do_encode().
+    c_->framerate = av_make_q(framerate, 1);
     return 0;
   }
 
@@ -342,7 +373,7 @@ private:
     return encoded ? 0 : -1;
   }
 
-  bool convert(void *texture) {
+  bool convert(void *texture, int out_array_slice) {
     if (frame_->format == AV_PIX_FMT_D3D11 ||
         frame_->format == AV_PIX_FMT_QSV) {
       ID3D11Texture2D *texture2D = (ID3D11Texture2D *)encode_texture_;
@@ -371,7 +402,8 @@ private:
         }
       }
       if (!native_->BgraToNv12((ID3D11Texture2D *)texture, texture2D, width_,
-                               height_, colorSpace_in, colorSpace_out)) {
+                               height_, colorSpace_in, colorSpace_out,
+                               out_array_slice)) {
         LOG_ERROR(std::string("convert: BgraToNv12 failed"));
         return false;
       }
@@ -400,7 +432,7 @@ private:
     frames_ctx->height = height_;
     frames_ctx->initial_pool_size = 0;
     if (encoder_->device_type_ == AV_HWDEVICE_TYPE_D3D11VA) {
-      frames_ctx->initial_pool_size = 1;
+      frames_ctx->initial_pool_size = 3;
       AVD3D11VAFramesContext *frames_hwctx =
           (AVD3D11VAFramesContext *)frames_ctx->hwctx;
       frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -486,7 +518,7 @@ int ffmpeg_vram_set_bitrate(FFmpegVRamEncoder *encoder, int kbs) {
 
 int ffmpeg_vram_set_framerate(FFmpegVRamEncoder *encoder, int32_t framerate) {
   try {
-    return encoder->set_bitrate(framerate);
+    return encoder->set_framerate(framerate);
   } catch (const std::exception &e) {
     LOG_ERROR(std::string("ffmpeg_vram_set_framerate failed, ") + std::string(e.what()));
   }

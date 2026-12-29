@@ -39,16 +39,24 @@ public:
   bool Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width, int height,
                D3D11_VIDEO_PROCESSOR_CONTENT_DESC content_desc,
                DXGI_COLOR_SPACE_TYPE colorSpace_in,
-               DXGI_COLOR_SPACE_TYPE colorSpace_out, int arraySlice);
+               DXGI_COLOR_SPACE_TYPE colorSpace_out, int arraySlice,
+               int outArraySlice = 0);
   bool BgraToNv12(ID3D11Texture2D *bgraTexture, ID3D11Texture2D *nv12Texture,
                   int width, int height, DXGI_COLOR_SPACE_TYPE colorSpace_in,
-                  DXGI_COLOR_SPACE_TYPE colorSpace_outt);
+                  DXGI_COLOR_SPACE_TYPE colorSpace_outt,
+                  int outArraySlice = 0);
+  void ResetOutputViews();
   bool Nv12ToBgra(int width, int height, ID3D11Texture2D *nv12Texture,
                   ID3D11Texture2D *bgraTexture, int nv12ArrayIndex);
   AdapterVendor GetVendor();
   bool support_decode(DataFormat format);
 
 private:
+  struct OutputViewCacheEntry {
+    ID3D11Texture2D *texture;
+    UINT array_slice;
+    ComPtr<ID3D11VideoProcessorOutputView> view;
+  };
   bool InitFromLuid(int64_t luid);
   bool InitFromDevice(ID3D11Device *device);
   bool SetMultithreadProtected();
@@ -98,6 +106,7 @@ public:
 
 private:
   std::vector<ComPtr<ID3D11Texture2D>> texture_;
+  std::vector<OutputViewCacheEntry> cached_output_views_;
 };
 
 class Adapter {

@@ -34,7 +34,7 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   /* put sample parameters */
   // https://github.com/FFmpeg/FFmpeg/blob/415f012359364a77e8394436f222b74a8641a3ee/libavcodec/encode.c#L581
   if (kbs > 0) {
-    c->bit_rate = kbs * 1000;
+    c->bit_rate = (int64_t)kbs * 1000;
     if (name.find("qsv") != std::string::npos) {
       c->rc_max_rate = c->bit_rate;
       c->bit_rate--; // cbr with vbr
@@ -75,6 +75,15 @@ bool set_lantency_free(void *priv_data, const std::string &name) {
     if ((ret = av_opt_set(priv_data, "query_timeout", "1000", 0)) < 0) {
       LOG_ERROR(std::string("amf set_lantency_free failed, ret = ") + av_err2str(ret));
       return false;
+    }
+    av_opt_set(priv_data, "usage", "ultralowlatency", 0);
+    av_opt_set(priv_data, "quality", "speed", 0);
+    av_opt_set_int(priv_data, "latency", 1, 0);
+    av_opt_set_int(priv_data, "filler_data", 0, 0);
+    if (name.find("h264") != std::string::npos) {
+      av_opt_set_int(priv_data, "frame_skipping", 0, 0);
+    } else if (name.find("hevc") != std::string::npos) {
+      av_opt_set_int(priv_data, "skip_frame", 0, 0);
     }
   }
   if (name.find("qsv") != std::string::npos) {
@@ -296,8 +305,8 @@ bool set_others(void *priv_data, const std::string &name) {
 
 bool change_bit_rate(AVCodecContext *c, const std::string &name, int kbs) {
   if (kbs > 0) {
-    c->bit_rate = kbs * 1000;
-    if (name.find("qsv") != std::string::npos) {
+    c->bit_rate = (int64_t)kbs * 1000;
+    if (name.find("qsv") != std::string::npos || c->rc_max_rate > 0) {
       c->rc_max_rate = c->bit_rate;
     }
   }

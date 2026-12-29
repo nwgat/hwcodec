@@ -237,7 +237,7 @@ private:
       // ------------- Encoder params usage---------------
       res = AMFEncoder_->SetProperty(
           AMF_VIDEO_ENCODER_USAGE,
-          AMF_VIDEO_ENCODER_USAGE_LOW_LATENCY_HIGH_QUALITY);
+          AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY);
       AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_USAGE failed");
 
       // ------------- Encoder params static---------------
@@ -252,7 +252,7 @@ private:
       AMF_CHECK_RETURN(res,
                        "SetProperty AMF_VIDEO_ENCODER_LOWLATENCY_MODE failed");
       res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_QUALITY_PRESET,
-                                     AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
+                                     AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED);
       AMF_CHECK_RETURN(res,
                        "SetProperty AMF_VIDEO_ENCODER_QUALITY_PRESET failed");
       res =
@@ -300,6 +300,9 @@ private:
 
       // ------------- Encoder params dynamic ---------------
       AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_B_PIC_PATTERN, 0);
+      AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_FILLER_DATA_ENABLE, false);
+      AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_RATE_CONTROL_SKIP_FRAME_ENABLE,
+                               false);
       // do not check error for AMF_VIDEO_ENCODER_B_PIC_PATTERN
       // - can be not supported - check Capability Manager
       // sample
@@ -307,10 +310,12 @@ private:
                                      query_timeout_); // ms
       AMF_CHECK_RETURN(res,
                        "SetProperty AMF_VIDEO_ENCODER_QUERY_TIMEOUT failed");
-      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE,
-                                     bitRateIn_);
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_TARGET_BITRATE, (amf_int64)bitRateIn_);
       AMF_CHECK_RETURN(res,
                        "SetProperty AMF_VIDEO_ENCODER_TARGET_BITRATE failed");
+      AMFEncoder_->SetProperty<amf_int64>(AMF_VIDEO_ENCODER_PEAK_BITRATE,
+                                          (amf_int64)bitRateIn_);
       res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_FRAMERATE,
                                      ::AMFConstructRate(frameRate_, 1));
       AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_FRAMERATE failed");
@@ -322,7 +327,7 @@ private:
       // ------------- Encoder params usage---------------
       res = AMFEncoder_->SetProperty(
           AMF_VIDEO_ENCODER_HEVC_USAGE,
-          AMF_VIDEO_ENCODER_HEVC_USAGE_LOW_LATENCY_HIGH_QUALITY);
+          AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY);
       AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_HEVC_USAGE failed");
 
       // ------------- Encoder params static---------------
@@ -339,7 +344,7 @@ private:
 
       res = AMFEncoder_->SetProperty(
           AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET,
-          AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
+          AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED);
       AMF_CHECK_RETURN(
           res, "SetProperty AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET failed");
 
@@ -395,15 +400,21 @@ private:
           "SetProperty AMF_VIDEO_ENCODER_HEVC_OUTPUT_COLOR_PRIMARIES failed");
 
       // ------------- Encoder params dynamic ---------------
+      AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FILLER_DATA_ENABLE,
+                               false);
+      AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_SKIP_FRAME_ENABLE, false);
       res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT,
                                      query_timeout_); // ms
       AMF_CHECK_RETURN(
           res, "SetProperty(AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT failed");
 
-      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE,
-                                     bitRateIn_);
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, (amf_int64)bitRateIn_);
       AMF_CHECK_RETURN(
           res, "SetProperty AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE failed");
+      AMFEncoder_->SetProperty<amf_int64>(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE,
+                                          (amf_int64)bitRateIn_);
 
       res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMERATE,
                                      ::AMFConstructRate(frameRate_, 1));
@@ -568,15 +579,38 @@ int amf_set_bitrate(void *encoder, int32_t kbs) {
   try {
     AMFEncoder *enc = (AMFEncoder *)encoder;
     AMF_RESULT res = AMF_FAIL;
+    amf_int64 bitrate = (amf_int64)kbs * 1000;
+    if (bitrate <= 0)
+      return -1;
     switch (enc->dataFormat_) {
-    case H264:
-      res = enc->AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE,
-                                          kbs * 1000);
+    case H264: {
+      amf_int64 old_bitrate = 0;
+      enc->AMFEncoder_->GetProperty(AMF_VIDEO_ENCODER_TARGET_BITRATE,
+                                    &old_bitrate);
+      if (bitrate > old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(AMF_VIDEO_ENCODER_PEAK_BITRATE,
+                                                 bitrate);
+      res = enc->AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_TARGET_BITRATE, bitrate);
+      if (bitrate <= old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(AMF_VIDEO_ENCODER_PEAK_BITRATE,
+                                                 bitrate);
       break;
-    case H265:
-      res = enc->AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE,
-                                          kbs * 1000);
+    }
+    case H265: {
+      amf_int64 old_bitrate = 0;
+      enc->AMFEncoder_->GetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE,
+                                    &old_bitrate);
+      if (bitrate > old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(
+            AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, bitrate);
+      res = enc->AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, bitrate);
+      if (bitrate <= old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(
+            AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, bitrate);
       break;
+    }
     }
     return res == AMF_OK ? 0 : -1;
   } catch (const std::exception &e) {

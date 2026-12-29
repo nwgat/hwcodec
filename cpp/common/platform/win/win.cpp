@@ -343,6 +343,7 @@ bool NativeDevice::EnsureTexture(int width, int height) {
   desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
   desc.CPUAccessFlags = 0;
 
+  ResetOutputViews();
   for (int i = 0; i < texture_.size(); i++) {
     HRB(device_->CreateTexture2D(&desc, nullptr,
                                  texture_[i].ReleaseAndGetAddressOf()));
@@ -352,10 +353,13 @@ bool NativeDevice::EnsureTexture(int width, int height) {
 }
 
 bool NativeDevice::SetTexture(ID3D11Texture2D *texture) {
+  ResetOutputViews();
   texture_[index_].Reset();
   texture_[index_] = texture;
   return true;
 }
+
+void NativeDevice::ResetOutputViews() { cached_output_views_.clear(); }
 
 HANDLE NativeDevice::GetSharedHandle() {
   ComPtr<IDXGIResource> resource = nullptr;
@@ -375,7 +379,9 @@ int NativeDevice::next() {
   return index_;
 }
 
-void NativeDevice::BeginQuery() { context_->Begin(query_.Get()); }
+void NativeDevice::BeginQuery() {
+  // D3D11_QUERY_EVENT queries do not support Begin(); only End() is valid.
+}
 
 void NativeDevice::EndQuery() { context_->End(query_.Get()); }
 
@@ -403,12 +409,13 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
                            D3D11_VIDEO_PROCESSOR_CONTENT_DESC content_desc,
                            DXGI_COLOR_SPACE_TYPE colorSpace_in,
                            DXGI_COLOR_SPACE_TYPE colorSpace_out,
-                           int arraySlice) {
+                           int arraySlice, int outArraySlice) {
   D3D11_TEXTURE2D_DESC inDesc = {0};
   D3D11_TEXTURE2D_DESC outDesc = {0};
   in->GetDesc(&inDesc);
   out->GetDesc(&outDesc);
   if (memcmp(&last_content_desc_, &content_desc, sizeof(content_desc)) != 0) {
+    ResetOutputViews();
     if (video_processor_enumerator_) {
       video_processor_enumerator_.Reset();
     }
@@ -458,21 +465,43 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
       in, video_processor_enumerator_.Get(), &InputViewDesc,
       inputView.ReleaseAndGetAddressOf()));
 
-  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC OutputViewDesc;
-  ZeroMemory(&OutputViewDesc, sizeof(OutputViewDesc));
-  OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-  OutputViewDesc.Texture2D.MipSlice = 0;
-  ComPtr<ID3D11VideoProcessorOutputView> outputView = nullptr;
-  video_device_->CreateVideoProcessorOutputView(
-      out, video_processor_enumerator_.Get(), &OutputViewDesc,
-      outputView.ReleaseAndGetAddressOf());
+  UINT outSlice = outArraySlice >= 0 ? (UINT)outArraySlice : 0;
+  ID3D11VideoProcessorOutputView *outputView = nullptr;
+  for (const auto &entry : cached_output_views_) {
+    if (entry.texture == out && entry.array_slice == outSlice) {
+      outputView = entry.view.Get();
+      break;
+    }
+  }
+  if (!outputView) {
+    if (cached_output_views_.size() >= 16) {
+      cached_output_views_.clear();
+    }
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC OutputViewDesc;
+    ZeroMemory(&OutputViewDesc, sizeof(OutputViewDesc));
+    if (outDesc.ArraySize > 1) {
+      OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY;
+      OutputViewDesc.Texture2DArray.MipSlice = 0;
+      OutputViewDesc.Texture2DArray.FirstArraySlice = outSlice;
+      OutputViewDesc.Texture2DArray.ArraySize = 1;
+    } else {
+      OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+      OutputViewDesc.Texture2D.MipSlice = 0;
+    }
+    ComPtr<ID3D11VideoProcessorOutputView> newOutputView = nullptr;
+    HRB(video_device_->CreateVideoProcessorOutputView(
+        out, video_processor_enumerator_.Get(), &OutputViewDesc,
+        newOutputView.ReleaseAndGetAddressOf()));
+    outputView = newOutputView.Get();
+    cached_output_views_.push_back({out, outSlice, newOutputView});
+  }
 
   D3D11_VIDEO_PROCESSOR_STREAM StreamData;
   ZeroMemory(&StreamData, sizeof(StreamData));
   StreamData.Enable = TRUE;
   StreamData.pInputSurface = inputView.Get();
-  HRB(video_context_->VideoProcessorBlt(video_processor_.Get(),
-                                        outputView.Get(), 0, 1, &StreamData));
+  HRB(video_context_->VideoProcessorBlt(video_processor_.Get(), outputView, 0,
+                                        1, &StreamData));
 
   return true;
 }
@@ -480,7 +509,8 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
 bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
                               ID3D11Texture2D *nv12Texture, int width,
                               int height, DXGI_COLOR_SPACE_TYPE colorSpace_in,
-                              DXGI_COLOR_SPACE_TYPE colorSpace_out) {
+                              DXGI_COLOR_SPACE_TYPE colorSpace_out,
+                              int outArraySlice) {
   D3D11_TEXTURE2D_DESC bgraDesc = {0};
   D3D11_TEXTURE2D_DESC nv12Desc = {0};
   bgraTexture->GetDesc(&bgraDesc);
@@ -503,7 +533,7 @@ bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
   D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc;
   ZeroMemory(&contentDesc, sizeof(contentDesc));
   contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-  contentDesc.InputFrameRate.Numerator = 30;
+  contentDesc.InputFrameRate.Numerator = 60;
   contentDesc.InputFrameRate.Denominator = 1;
   // TODO: width height always same with desc.Width and desc.Height in test,
   // need test for decide to use which one
@@ -513,11 +543,11 @@ bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
   contentDesc.InputHeight = height;
   contentDesc.OutputWidth = width;
   contentDesc.OutputHeight = height;
-  contentDesc.OutputFrameRate.Numerator = 30;
+  contentDesc.OutputFrameRate.Numerator = 60;
   contentDesc.OutputFrameRate.Denominator = 1;
 
   return Process(bgraTexture, nv12Texture, width, height, contentDesc,
-                 colorSpace_in, colorSpace_out, 0);
+                 colorSpace_in, colorSpace_out, 0, outArraySlice);
 }
 
 AdapterVendor NativeDevice::GetVendor() {
