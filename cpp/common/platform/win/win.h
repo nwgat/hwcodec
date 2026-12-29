@@ -49,7 +49,7 @@ public:
   bool Nv12ToBgra(int width, int height, ID3D11Texture2D *nv12Texture,
                   ID3D11Texture2D *bgraTexture, int nv12ArrayIndex);
   AdapterVendor GetVendor();
-  bool support_decode(DataFormat format);
+  bool support_decode(DataFormat format, int32_t bit_depth = 8);
 
 private:
   struct OutputViewCacheEntry {

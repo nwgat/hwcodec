@@ -19,6 +19,9 @@ static bool convert_surface_format(SurfaceFormat lhs,
   case SURFACE_FORMAT_NV12:
     rhs = amf::AMF_SURFACE_NV12;
     break;
+  case SURFACE_FORMAT_P010:
+    rhs = amf::AMF_SURFACE_P010;
+    break;
   case SURFACE_FORMAT_RGBA:
     rhs = amf::AMF_SURFACE_RGBA;
     break;

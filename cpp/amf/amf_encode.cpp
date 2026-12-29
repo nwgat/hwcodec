@@ -86,7 +86,8 @@ private:
 public:
   AMFEncoder(void *handle, amf::AMF_MEMORY_TYPE memoryType, amf_wstring codec,
              DataFormat dataFormat, int32_t width, int32_t height,
-             int32_t bitrate, int32_t framerate, int32_t gop) {
+             int32_t bitrate, int32_t framerate, int32_t gop,
+             int32_t bit_depth = 8) {
     handle_ = handle;
     dataFormat_ = dataFormat;
     AMFMemoryType_ = memoryType;
@@ -96,6 +97,7 @@ public:
     frameRate_ = framerate;
     gop_ = (gop > 0 && gop < MAX_GOP) ? gop : MAX_GOP;
     enable4K_ = width > 1920 && height > 1080;
+    eDepth_ = (bit_depth == 10) ? AMF_COLOR_BIT_DEPTH_10 : AMF_COLOR_BIT_DEPTH_8;
   }
 
   ~AMFEncoder() {}
@@ -348,6 +350,13 @@ private:
       AMF_CHECK_RETURN(
           res, "SetProperty AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET failed");
 
+      if (eDepth_ == AMF_COLOR_BIT_DEPTH_10) {
+        res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_PROFILE,
+                                       AMF_VIDEO_ENCODER_HEVC_PROFILE_MAIN_10);
+        AMF_CHECK_RETURN(
+            res, "SetProperty AMF_VIDEO_ENCODER_HEVC_PROFILE failed");
+      }
+
       res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_COLOR_BIT_DEPTH,
                                      eDepth_);
       AMF_CHECK_RETURN(
@@ -425,6 +434,103 @@ private:
                                      gop_); // todo
       AMF_CHECK_RETURN(res,
                        "SetProperty AMF_VIDEO_ENCODER_HEVC_GOP_SIZE failed");
+    } else if (codecStr == amf_wstring(AMFVideoEncoder_AV1)) {
+      // ------------- Encoder params usage---------------
+      res = AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_USAGE,
+          AMF_VIDEO_ENCODER_AV1_USAGE_ULTRA_LOW_LATENCY);
+      AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_AV1_USAGE failed");
+
+      // ------------- Encoder params static---------------
+      res = AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_FRAMESIZE,
+          ::AMFConstructSize(resolution_.first, resolution_.second));
+      AMF_CHECK_RETURN(res,
+                       "SetProperty AMF_VIDEO_ENCODER_AV1_FRAMESIZE failed");
+
+      res = AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE,
+          AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE_LOWEST_LATENCY);
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_ENCODING_LATENCY_MODE failed");
+
+      res = AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET,
+          AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET_SPEED);
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_QUALITY_PRESET failed");
+
+      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_PROFILE,
+                                     AMF_VIDEO_ENCODER_AV1_PROFILE_MAIN);
+      AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_AV1_PROFILE failed");
+
+      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_COLOR_BIT_DEPTH,
+                                     eDepth_);
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_COLOR_BIT_DEPTH failed");
+
+      res = AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD,
+          AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD_CBR);
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_METHOD failed");
+
+      if (enable4K_) {
+        res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_LEVEL,
+                                       AMF_VIDEO_ENCODER_AV1_LEVEL_5_1);
+        AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_AV1_LEVEL failed");
+      }
+
+      // color
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PROFILE,
+          bt709_ ? (full_range_ ? AMF_VIDEO_CONVERTER_COLOR_PROFILE_FULL_709
+                                : AMF_VIDEO_CONVERTER_COLOR_PROFILE_709)
+                 : (full_range_ ? AMF_VIDEO_CONVERTER_COLOR_PROFILE_FULL_601
+                                : AMF_VIDEO_CONVERTER_COLOR_PROFILE_601));
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PROFILE failed");
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_OUTPUT_TRANSFER_CHARACTERISTIC,
+          bt709_ ? AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709
+                 : AMF_COLOR_TRANSFER_CHARACTERISTIC_SMPTE170M);
+      AMF_CHECK_RETURN(
+          res, "SetProperty "
+               "AMF_VIDEO_ENCODER_AV1_OUTPUT_TRANSFER_CHARACTERISTIC failed");
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PRIMARIES,
+          bt709_ ? AMF_COLOR_PRIMARIES_BT709 : AMF_COLOR_PRIMARIES_SMPTE170M);
+      AMF_CHECK_RETURN(
+          res,
+          "SetProperty AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PRIMARIES failed");
+
+      // ------------- Encoder params dynamic ---------------
+      AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_FILLER_DATA, false);
+      AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_RATE_CONTROL_SKIP_FRAME,
+                               false);
+      AMFEncoder_->SetProperty(
+          AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE,
+          AMF_VIDEO_ENCODER_AV1_HEADER_INSERTION_MODE_KEY_FRAME_ALIGNED);
+      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_QUERY_TIMEOUT,
+                                     query_timeout_); // ms
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_QUERY_TIMEOUT failed");
+
+      res = AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, (amf_int64)bitRateIn_);
+      AMF_CHECK_RETURN(
+          res, "SetProperty AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE failed");
+      AMFEncoder_->SetProperty<amf_int64>(AMF_VIDEO_ENCODER_AV1_PEAK_BITRATE,
+                                          (amf_int64)bitRateIn_);
+
+      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMERATE,
+                                     ::AMFConstructRate(frameRate_, 1));
+      AMF_CHECK_RETURN(res,
+                       "SetProperty AMF_VIDEO_ENCODER_AV1_FRAMERATE failed");
+
+      res = AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_GOP_SIZE, gop_);
+      AMF_CHECK_RETURN(res,
+                       "SetProperty AMF_VIDEO_ENCODER_AV1_GOP_SIZE failed");
     } else {
       return AMF_FAIL;
     }
@@ -443,6 +549,12 @@ private:
       packet->keyframe =
           AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_IDR == pktType ||
           AMF_VIDEO_ENCODER_HEVC_OUTPUT_DATA_TYPE_I == pktType;
+    } else if (AMFVideoEncoder_AV1 == codec_) {
+      uint64_t pktType;
+      pData->GetProperty(AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE, &pktType);
+      packet->keyframe =
+          AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE_KEY == pktType ||
+          AMF_VIDEO_ENCODER_AV1_OUTPUT_FRAME_TYPE_INTRA_ONLY == pktType;
     }
   }
 };
@@ -454,6 +566,9 @@ bool convert_codec(DataFormat lhs, amf_wstring &rhs) {
     break;
   case H265:
     rhs = AMFVideoEncoder_HEVC;
+    break;
+  case AV1:
+    rhs = AMFVideoEncoder_AV1;
     break;
   default:
     LOG_ERROR(std::string("unsupported codec: ") + std::to_string((int)lhs));
@@ -480,11 +595,20 @@ int amf_destroy_encoder(void *encoder) {
   return -1;
 }
 
-void *amf_new_encoder(void *handle, int64_t luid,
-                      DataFormat dataFormat, int32_t width, int32_t height,
-                      int32_t kbs, int32_t framerate, int32_t gop) {
+void *amf_new_encoder_ex(void *handle, int64_t luid,
+                         DataFormat dataFormat, int32_t width, int32_t height,
+                         int32_t kbs, int32_t framerate, int32_t gop,
+                         int32_t bit_depth) {
   AMFEncoder *enc = NULL;
   try {
+    if (bit_depth != 8 && bit_depth != 10) {
+      LOG_ERROR(std::string("unsupported bit depth: ") + std::to_string(bit_depth));
+      return NULL;
+    }
+    if (dataFormat == H264 && bit_depth != 8) {
+      LOG_ERROR(std::string("H264 only supports 8-bit encoding"));
+      return NULL;
+    }
     amf_wstring codecStr;
     if (!convert_codec(dataFormat, codecStr)) {
       return NULL;
@@ -494,7 +618,7 @@ void *amf_new_encoder(void *handle, int64_t luid,
       return NULL;
     }
     enc = new AMFEncoder(handle, memoryType, codecStr, dataFormat, width,
-                         height, kbs * 1000, framerate, gop);
+                         height, kbs * 1000, framerate, gop, bit_depth);
     if (enc) {
       if (AMF_OK == enc->initialize()) {
         return enc;
@@ -509,6 +633,13 @@ void *amf_new_encoder(void *handle, int64_t luid,
     enc = NULL;
   }
   return NULL;
+}
+
+void *amf_new_encoder(void *handle, int64_t luid,
+                      DataFormat dataFormat, int32_t width, int32_t height,
+                      int32_t kbs, int32_t framerate, int32_t gop) {
+  return amf_new_encoder_ex(handle, luid, dataFormat, width, height, kbs,
+                            framerate, gop, 8);
 }
 
 int amf_encode(void *encoder, void *tex, EncodeCallback callback, void *obj,
@@ -535,24 +666,26 @@ int amf_driver_support() {
   return -1;
 }
 
-int amf_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum, int32_t *outDescNum,
-                    DataFormat dataFormat, int32_t width,
-                    int32_t height, int32_t kbs, int32_t framerate,
-                    int32_t gop, const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+int amf_test_encode_ex(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum, int32_t *outDescNum,
+                       DataFormat dataFormat, int32_t width,
+                       int32_t height, int32_t kbs, int32_t framerate,
+                       int32_t gop, int32_t bit_depth,
+                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
   try {
     Adapters adapters;
     if (!adapters.Init(ADAPTER_VENDOR_AMD))
       return -1;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     int count = 0;
     for (auto &adapter : adapters.adapters_) {
       int64_t currentLuid = LUID(adapter.get()->desc1_);
-      if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+      if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
         continue;
       }
       
-      AMFEncoder *e = (AMFEncoder *)amf_new_encoder(
+      AMFEncoder *e = (AMFEncoder *)amf_new_encoder_ex(
           (void *)adapter.get()->device_.Get(), currentLuid,
-          dataFormat, width, height, kbs, framerate, gop);
+          dataFormat, width, height, kbs, framerate, gop, bit_depth);
       if (!e)
         continue;
       if (e->test() == AMF_OK) {
@@ -573,6 +706,15 @@ int amf_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum, 
     LOG_ERROR(std::string("test ") + std::to_string(kbs) + " failed: " + e.what());
   }
   return -1;
+}
+
+int amf_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum, int32_t *outDescNum,
+                    DataFormat dataFormat, int32_t width,
+                    int32_t height, int32_t kbs, int32_t framerate,
+                    int32_t gop, const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+  return amf_test_encode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                            dataFormat, width, height, kbs, framerate, gop, 8,
+                            excludedLuids, excludeFormats, excludeCount);
 }
 
 int amf_set_bitrate(void *encoder, int32_t kbs) {
@@ -611,6 +753,22 @@ int amf_set_bitrate(void *encoder, int32_t kbs) {
             AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, bitrate);
       break;
     }
+    case AV1: {
+      amf_int64 old_bitrate = 0;
+      enc->AMFEncoder_->GetProperty(AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE,
+                                    &old_bitrate);
+      if (bitrate > old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(
+            AMF_VIDEO_ENCODER_AV1_PEAK_BITRATE, bitrate);
+      res = enc->AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_TARGET_BITRATE, bitrate);
+      if (bitrate <= old_bitrate)
+        enc->AMFEncoder_->SetProperty<amf_int64>(
+            AMF_VIDEO_ENCODER_AV1_PEAK_BITRATE, bitrate);
+      break;
+    }
+    default:
+      break;
     }
     return res == AMF_OK ? 0 : -1;
   } catch (const std::exception &e) {
@@ -632,6 +790,12 @@ int amf_set_framerate(void *encoder, int32_t framerate) {
     case H265:
       res =
           enc->AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_HEVC_FRAMERATE, rate);
+      break;
+    case AV1:
+      res =
+          enc->AMFEncoder_->SetProperty(AMF_VIDEO_ENCODER_AV1_FRAMERATE, rate);
+      break;
+    default:
       break;
     }
     return res == AMF_OK ? 0 : -1;

@@ -42,22 +42,28 @@ public:
   void *device_ = nullptr;
   int64_t luid_ = 0;
   DataFormat dataFormat_;
+  int32_t bit_depth_ = 8;
   std::string name_;
   AVHWDeviceType device_type_ = AV_HWDEVICE_TYPE_D3D11VA;
 
   bool bt709_ = false;
   bool full_range_ = false;
 
-  FFmpegVRamDecoder(void *device, int64_t luid, DataFormat dataFormat) {
+  FFmpegVRamDecoder(void *device, int64_t luid, DataFormat dataFormat,
+                    int32_t bit_depth = 8) {
     device_ = device;
     luid_ = luid;
     dataFormat_ = dataFormat;
+    bit_depth_ = bit_depth;
     switch (dataFormat) {
     case H264:
       name_ = "h264";
       break;
     case H265:
       name_ = "hevc";
+      break;
+    case AV1:
+      name_ = "av1";
       break;
     default:
       LOG_ERROR(std::string("unsupported data format"));
@@ -100,7 +106,7 @@ public:
         return -1;
       }
     }
-    if (!native_->support_decode(dataFormat_)) {
+    if (!native_->support_decode(dataFormat_, bit_depth_)) {
       LOG_ERROR(std::string("unsupported data format"));
       return -1;
     }
@@ -225,8 +231,9 @@ private:
     }
     D3D11_TEXTURE2D_DESC desc2D;
     texture->GetDesc(&desc2D);
-    if (desc2D.Format != DXGI_FORMAT_NV12) {
-      LOG_ERROR(std::string("only DXGI_FORMAT_NV12 is supported"));
+    if (desc2D.Format != DXGI_FORMAT_NV12 &&
+        desc2D.Format != DXGI_FORMAT_P010) {
+      LOG_ERROR(std::string("only DXGI_FORMAT_NV12 and DXGI_FORMAT_P010 are supported"));
       return false;
     }
     if (!native_->EnsureTexture(frame->width, frame->height)) {
@@ -235,21 +242,23 @@ private:
     }
     native_->next(); // comment out to remove picture shaking
 #ifdef USE_SHADER
-    native_->BeginQuery();
-    if (!native_->Nv12ToBgra(frame->width, frame->height, texture,
-                             native_->GetCurrentTexture(),
-                             (int)frame->data[1])) {
-      LOG_ERROR(std::string("Failed to Nv12ToBgra"));
+    if (desc2D.Format == DXGI_FORMAT_NV12) {
+      native_->BeginQuery();
+      if (!native_->Nv12ToBgra(frame->width, frame->height, texture,
+                               native_->GetCurrentTexture(),
+                               (int)(intptr_t)frame->data[1])) {
+        LOG_ERROR(std::string("Failed to Nv12ToBgra"));
+        native_->EndQuery();
+        return false;
+      }
       native_->EndQuery();
-      return false;
+      native_->Query();
+      return true;
     }
-    native_->EndQuery();
-    native_->Query();
-
-#else
+#endif
     native_->BeginQuery();
 
-    // nv12 -> bgra
+    // nv12 / p010 -> bgra
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc;
     ZeroMemory(&contentDesc, sizeof(contentDesc));
     contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -278,8 +287,9 @@ private:
         colorSpace_in = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
       }
     }
-    if (!native_->Process(texture, native_->GetCurrentTexture(), contentDesc,
-                          colorSpace_in, colorSpace_out, (int)frame->data[1])) {
+    if (!native_->Process(texture, native_->GetCurrentTexture(), frame->width,
+                          frame->height, contentDesc, colorSpace_in,
+                          colorSpace_out, (int)(intptr_t)frame->data[1], 0)) {
       LOG_ERROR(std::string("Failed to process"));
       native_->EndQuery();
       return false;
@@ -290,7 +300,6 @@ private:
       LOG_ERROR(std::string("Failed to query"));
       return false;
     }
-#endif
     return true;
   }
 };
@@ -315,12 +324,21 @@ extern "C" int ffmpeg_vram_destroy_decoder(FFmpegVRamDecoder *decoder) {
   return -1;
 }
 
-extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
-                                                      int64_t luid,
-                                                      DataFormat dataFormat) {
+extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder_ex(void *device,
+                                                         int64_t luid,
+                                                         DataFormat dataFormat,
+                                                         int32_t bit_depth) {
   FFmpegVRamDecoder *decoder = NULL;
   try {
-    decoder = new FFmpegVRamDecoder(device, luid, dataFormat);
+    if (bit_depth != 8 && bit_depth != 10) {
+      LOG_ERROR(std::string("unsupported bit depth: ") + std::to_string(bit_depth));
+      return NULL;
+    }
+    if (dataFormat == H264 && bit_depth != 8) {
+      LOG_ERROR(std::string("H264 only supports 8-bit decoding"));
+      return NULL;
+    }
+    decoder = new FFmpegVRamDecoder(device, luid, dataFormat, bit_depth);
     if (decoder) {
       if (decoder->reset() == 0) {
         return decoder;
@@ -335,6 +353,12 @@ extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
     decoder = NULL;
   }
   return NULL;
+}
+
+extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
+                                                      int64_t luid,
+                                                      DataFormat dataFormat) {
+  return ffmpeg_vram_new_decoder_ex(device, luid, dataFormat, 8);
 }
 
 extern "C" int ffmpeg_vram_decode(FFmpegVRamDecoder *decoder,
@@ -353,13 +377,15 @@ extern "C" int ffmpeg_vram_decode(FFmpegVRamDecoder *decoder,
   return HWCODEC_ERR_COMMON;
 }
 
-extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
-                                       int32_t maxDescNum, int32_t *outDescNum,
-                                       DataFormat dataFormat,
-                                       uint8_t *data, int32_t length,
-                                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+extern "C" int ffmpeg_vram_test_decode_ex(int64_t *outLuids, int32_t *outVendors,
+                                          int32_t maxDescNum, int32_t *outDescNum,
+                                          DataFormat dataFormat,
+                                          int32_t bit_depth,
+                                          uint8_t *data, int32_t length,
+                                          const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
   try {
     int count = 0;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     struct VendorMapping {
       AdapterVendor adapter_vendor;
       int driver_vendor;
@@ -376,12 +402,12 @@ extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
         continue;
       for (auto &adapter : adapters.adapters_) {
         int64_t currentLuid = LUID(adapter.get()->desc1_);
-        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
           continue;
         }
 
-        FFmpegVRamDecoder *p = (FFmpegVRamDecoder *)ffmpeg_vram_new_decoder(
-            nullptr, LUID(adapter.get()->desc1_), dataFormat);
+        FFmpegVRamDecoder *p = (FFmpegVRamDecoder *)ffmpeg_vram_new_decoder_ex(
+            nullptr, LUID(adapter.get()->desc1_), dataFormat, bit_depth);
         if (!p)
           continue;
         auto start = util::now();
@@ -407,4 +433,14 @@ extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
     std::cerr << e.what() << '\n';
   }
   return -1;
+}
+
+extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
+                                       int32_t maxDescNum, int32_t *outDescNum,
+                                       DataFormat dataFormat,
+                                       uint8_t *data, int32_t length,
+                                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+  return ffmpeg_vram_test_decode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                                    dataFormat, 8, data, length, excludedLuids,
+                                    excludeFormats, excludeCount);
 }

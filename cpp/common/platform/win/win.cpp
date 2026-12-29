@@ -564,20 +564,29 @@ AdapterVendor NativeDevice::GetVendor() {
   }
 }
 
-bool NativeDevice::support_decode(DataFormat format) {
+bool NativeDevice::support_decode(DataFormat format, int32_t bit_depth) {
   const GUID *guid = nullptr;
+  DXGI_FORMAT dxgi_format =
+      (bit_depth == 10) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
   switch (format) {
   case H264:
+    if (bit_depth == 10) {
+      return false;
+    }
     guid = &D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
     break;
   case H265:
-    guid = &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+    guid = (bit_depth == 10) ? &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10
+                             : &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+    break;
+  case AV1:
+    guid = &D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0;
     break;
   default:
     return false;
   }
   BOOL supported = FALSE;
-  if (S_OK != video_device_->CheckVideoDecoderFormat(guid, DXGI_FORMAT_NV12,
+  if (S_OK != video_device_->CheckVideoDecoderFormat(guid, dxgi_format,
                                                      &supported)) {
     return false;
   }

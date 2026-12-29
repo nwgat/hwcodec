@@ -12,9 +12,11 @@ use crate::{
 pub fn encode_calls() -> EncodeCalls {
     EncodeCalls {
         new: mfx_new_encoder,
+        new_ex: None,
         encode: mfx_encode,
         destroy: mfx_destroy_encoder,
         test: mfx_test_encode,
+        test_ex: None,
         set_bitrate: mfx_set_bitrate,
         set_framerate: mfx_set_framerate,
     }
@@ -23,9 +25,11 @@ pub fn encode_calls() -> EncodeCalls {
 pub fn decode_calls() -> DecodeCalls {
     DecodeCalls {
         new: mfx_new_decoder,
+        new_ex: None,
         decode: mfx_decode,
         destroy: mfx_destroy_decoder,
         test: mfx_test_decode,
+        test_ex: None,
     }
 }
 
@@ -38,6 +42,7 @@ pub fn possible_support_encoders() -> Vec<InnerEncodeContext> {
     for dataFormat in dataFormats.iter() {
         v.push(InnerEncodeContext {
             format: dataFormat.clone(),
+            bit_depth: 8,
         });
     }
     v
@@ -52,6 +57,7 @@ pub fn possible_support_decoders() -> Vec<InnerDecodeContext> {
     for dataFormat in dataFormats.iter() {
         v.push(InnerDecodeContext {
             data_format: dataFormat.clone(),
+            bit_depth: 8,
         });
     }
     v

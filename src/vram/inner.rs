@@ -60,29 +60,85 @@ pub type TestDecodeCall = unsafe extern "C" fn(
     excludeCount: i32,
 ) -> c_int;
 
+pub type NewEncoderExCall = unsafe extern "C" fn(
+    hdl: *mut c_void,
+    luid: i64,
+    codecID: i32,
+    width: i32,
+    height: i32,
+    bitrate: i32,
+    framerate: i32,
+    gop: i32,
+    bit_depth: i32,
+) -> *mut c_void;
+
+pub type NewDecoderExCall = unsafe extern "C" fn(
+    device: *mut c_void,
+    luid: i64,
+    dataFormat: i32,
+    bit_depth: i32,
+) -> *mut c_void;
+
+pub type TestEncodeExCall = unsafe extern "C" fn(
+    outLuids: *mut i64,
+    outVendors: *mut i32,
+    maxDescNum: i32,
+    outDescNum: *mut i32,
+    dataFormat: i32,
+    width: i32,
+    height: i32,
+    kbs: i32,
+    framerate: i32,
+    gop: i32,
+    bit_depth: i32,
+    excludedLuids: *const i64,
+    excludeFormats: *const i32,
+    excludeCount: i32,
+) -> c_int;
+
+pub type TestDecodeExCall = unsafe extern "C" fn(
+    outLuids: *mut i64,
+    outVendors: *mut i32,
+    maxDescNum: i32,
+    outDescNum: *mut i32,
+    dataFormat: i32,
+    bit_depth: i32,
+    data: *mut u8,
+    length: i32,
+    excludedLuids: *const i64,
+    excludeFormats: *const i32,
+    excludeCount: i32,
+) -> c_int;
+
 pub type IVCall = unsafe extern "C" fn(v: *mut c_void) -> c_int;
 
 pub type IVICall = unsafe extern "C" fn(v: *mut c_void, i: i32) -> c_int;
 
 pub struct EncodeCalls {
     pub new: NewEncoderCall,
+    pub new_ex: Option<NewEncoderExCall>,
     pub encode: EncodeCall,
     pub destroy: IVCall,
     pub test: TestEncodeCall,
+    pub test_ex: Option<TestEncodeExCall>,
     pub set_bitrate: IVICall,
     pub set_framerate: IVICall,
 }
 pub struct DecodeCalls {
     pub new: NewDecoderCall,
+    pub new_ex: Option<NewDecoderExCall>,
     pub decode: DecodeCall,
     pub destroy: IVCall,
     pub test: TestDecodeCall,
+    pub test_ex: Option<TestDecodeExCall>,
 }
 
 pub struct InnerEncodeContext {
     pub format: DataFormat,
+    pub bit_depth: i32,
 }
 
 pub struct InnerDecodeContext {
     pub data_format: DataFormat,
+    pub bit_depth: i32,
 }

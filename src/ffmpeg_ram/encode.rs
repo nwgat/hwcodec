@@ -246,6 +246,14 @@ impl Encoder {
                     ..Default::default()
                 });
             }
+            if amf && contains(Driver::AMF, AV1) {
+                codecs.push(CodecInfo {
+                    name: "av1_amf".to_owned(),
+                    format: AV1,
+                    priority: Priority::Best as _,
+                    ..Default::default()
+                });
+            }
             #[cfg(target_os = "linux")]
             {
                 codecs.push(CodecInfo {
