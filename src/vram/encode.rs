@@ -27,7 +27,7 @@ impl Encoder {
             return Err(());
         }
         unsafe {
-            let codec = ffmpeg::ffmpeg_vram_new_encoder(
+            let codec = ffmpeg::ffmpeg_vram_new_encoder_ex(
                 ctx.d.device.unwrap_or(std::ptr::null_mut()),
                 ctx.f.luid,
                 ctx.f.data_format as i32,
@@ -36,6 +36,7 @@ impl Encoder {
                 ctx.d.kbitrate,
                 ctx.d.framerate,
                 ctx.d.gop,
+                ctx.f.bit_depth,
             );
             if codec.is_null() {
                 return Err(());
@@ -177,6 +178,7 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                 vendor: driver, // Initially set vendor same as driver, will be updated by test results
                 data_format: n.format,
                 luid: 0,
+                bit_depth: n.bit_depth,
             },
             d,
         })
@@ -187,8 +189,8 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
 
     for input in inputs {
         debug!(
-            "Testing vram encoder: driver={:?}, format={:?}",
-            input.f.driver, input.f.data_format
+            "Testing vram encoder: driver={:?}, format={:?}, bit_depth={}",
+            input.f.driver, input.f.data_format, input.f.bit_depth
         );
 
         let mut luids: Vec<i64> = vec![0; crate::vram::MAX_ADATERS];
@@ -201,7 +203,7 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
             .unzip();
 
         let result = unsafe {
-            ffmpeg::ffmpeg_vram_test_encode(
+            ffmpeg::ffmpeg_vram_test_encode_ex(
                 luids.as_mut_ptr(),
                 vendors.as_mut_ptr(),
                 luids.len() as _,
@@ -212,6 +214,7 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                 input.d.kbitrate,
                 input.d.framerate,
                 input.d.gop,
+                input.f.bit_depth,
                 excluded_luids.as_ptr(),
                 exclude_formats.as_ptr(),
                 exclude_luid_formats.len() as i32,
@@ -224,6 +227,11 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                     "vram encoder test passed: driver={:?}, adapters={}",
                     input.f.driver, desc_count
                 );
+                let format_key = if input.f.bit_depth == 10 {
+                    input.f.data_format as i32 + 100
+                } else {
+                    input.f.data_format as i32
+                };
                 for i in 0..desc_count as usize {
                     let mut input = input.clone();
                     input.f.luid = luids[i];
@@ -239,7 +247,7 @@ pub fn available(d: DynamicContext) -> Vec<FeatureContext> {
                             continue;
                         },
                     };
-                    exclude_luid_formats.push((luids[i], input.f.data_format as i32));
+                    exclude_luid_formats.push((luids[i], format_key));
                     outputs.push(input);
                 }
             }

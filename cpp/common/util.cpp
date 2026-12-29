@@ -58,7 +58,18 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   if (name.find("h264") != std::string::npos) {
     c->profile = FF_PROFILE_H264_HIGH;
   } else if (name.find("hevc") != std::string::npos) {
-    c->profile = FF_PROFILE_HEVC_MAIN;
+    if (c->profile == FF_PROFILE_UNKNOWN) {
+      if (c->sw_pix_fmt == AV_PIX_FMT_P010 ||
+          c->sw_pix_fmt == AV_PIX_FMT_P010LE) {
+        c->profile = FF_PROFILE_HEVC_MAIN_10;
+      } else {
+        c->profile = FF_PROFILE_HEVC_MAIN;
+      }
+    }
+  } else if (name.find("av1") != std::string::npos) {
+    if (c->profile == FF_PROFILE_UNKNOWN) {
+      c->profile = FF_PROFILE_AV1_MAIN;
+    }
   }
 }
 
@@ -73,8 +84,25 @@ bool set_lantency_free(void *priv_data, const std::string &name) {
   }
   if (name.find("amf") != std::string::npos) {
     if ((ret = av_opt_set(priv_data, "query_timeout", "1000", 0)) < 0) {
-      LOG_ERROR(std::string("amf set_lantency_free failed, ret = ") + av_err2str(ret));
-      return false;
+      if (name.find("av1") != std::string::npos &&
+          ret == AVERROR_OPTION_NOT_FOUND) {
+        LOG_WARN(std::string("amf query_timeout option unavailable for ") +
+                 name + ", continuing");
+      } else {
+        LOG_ERROR(std::string("amf set_lantency_free failed, ret = ") +
+                  av_err2str(ret));
+        return false;
+      }
+    }
+    av_opt_set(priv_data, "usage", "ultralowlatency", 0);
+    av_opt_set(priv_data, "quality", "speed", 0);
+    av_opt_set_int(priv_data, "latency", 1, 0);
+    av_opt_set_int(priv_data, "filler_data", 0, 0);
+    if (name.find("h264") != std::string::npos) {
+      av_opt_set_int(priv_data, "frame_skipping", 0, 0);
+    } else if (name.find("hevc") != std::string::npos ||
+               name.find("av1") != std::string::npos) {
+      av_opt_set_int(priv_data, "skip_frame", 0, 0);
     }
   }
   if (name.find("qsv") != std::string::npos) {
@@ -296,8 +324,8 @@ bool set_others(void *priv_data, const std::string &name) {
 
 bool change_bit_rate(AVCodecContext *c, const std::string &name, int kbs) {
   if (kbs > 0) {
-    c->bit_rate = kbs * 1000;
-    if (name.find("qsv") != std::string::npos) {
+    c->bit_rate = (int64_t)kbs * 1000;
+    if (name.find("qsv") != std::string::npos || c->rc_max_rate > 0) {
       c->rc_max_rate = c->bit_rate;
     }
   }

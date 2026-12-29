@@ -82,13 +82,14 @@ public:
   int32_t kbs_;
   int32_t framerate_;
   int32_t gop_;
+  int32_t bit_depth_ = 8;
 
   const int align_ = 0;
   const bool full_range_ = false;
   const bool bt709_ = false;
   FFmpegVRamEncoder(void *handle, int64_t luid, DataFormat dataFormat,
                     int32_t width, int32_t height, int32_t kbs,
-                    int32_t framerate, int32_t gop) {
+                    int32_t framerate, int32_t gop, int32_t bit_depth = 8) {
     handle_ = handle;
     luid_ = luid;
     dataFormat_ = dataFormat;
@@ -97,6 +98,7 @@ public:
     kbs_ = kbs;
     framerate_ = framerate;
     gop_ = gop;
+    bit_depth_ = (bit_depth == 10) ? 10 : 8;
   }
 
   ~FFmpegVRamEncoder() {}
@@ -307,6 +309,10 @@ public:
 private:
   bool choose_encoder(AdapterVendor vendor) {
     if (ADAPTER_VENDOR_NVIDIA == vendor) {
+      if (bit_depth_ != 8) {
+        LOG_ERROR(std::string("NVENC 10-bit VRAM encoding not implemented yet"));
+        return false;
+      }
       const char *name = nullptr;
       if (dataFormat_ == H264) {
         name = "h264_nvenc";
@@ -326,15 +332,23 @@ private:
         name = "h264_amf";
       } else if (dataFormat_ == H265) {
         name = "hevc_amf";
+      } else if (dataFormat_ == AV1) {
+        name = "av1_amf";
       } else {
         LOG_ERROR(std::string("Unsupported data format: ") + std::to_string(dataFormat_));
         return false;
       }
+      AVPixelFormat sw_pixfmt =
+          (bit_depth_ == 10) ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::AMF, name, AV_HWDEVICE_TYPE_D3D11VA,
-          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, AV_PIX_FMT_NV12);
+          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, sw_pixfmt);
       return true;
     } else if (ADAPTER_VENDOR_INTEL == vendor) {
+      if (bit_depth_ != 8) {
+        LOG_ERROR(std::string("QSV 10-bit VRAM encoding not implemented yet"));
+        return false;
+      }
       const char *name = nullptr;
       if (dataFormat_ == H264) {
         name = "h264_qsv";
@@ -391,10 +405,13 @@ private:
       ID3D11Texture2D *texture2D = (ID3D11Texture2D *)encode_texture_;
       D3D11_TEXTURE2D_DESC desc;
       texture2D->GetDesc(&desc);
-      if (desc.Format != DXGI_FORMAT_NV12) {
+      DXGI_FORMAT expected_format =
+          (encoder_->sw_pixfmt_ == AV_PIX_FMT_P010) ? DXGI_FORMAT_P010
+                                                    : DXGI_FORMAT_NV12;
+      if (desc.Format != expected_format) {
         LOG_ERROR(std::string("convert: texture format mismatch, ") +
                   std::to_string(desc.Format) +
-                  " != " + std::to_string(DXGI_FORMAT_NV12));
+                  " != " + std::to_string(expected_format));
         return false;
       }
       DXGI_COLOR_SPACE_TYPE colorSpace_in =
@@ -413,8 +430,12 @@ private:
           colorSpace_out = DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601;
         }
       }
+      int out_array_slice = (frame_->format == AV_PIX_FMT_D3D11)
+                                ? (int)(intptr_t)frame_->data[1]
+                                : 0;
       if (!native_->BgraToNv12((ID3D11Texture2D *)texture, texture2D, width_,
-                               height_, colorSpace_in, colorSpace_out)) {
+                               height_, colorSpace_in, colorSpace_out,
+                               out_array_slice)) {
         LOG_ERROR(std::string("convert: BgraToNv12 failed"));
         return false;
       }
@@ -443,7 +464,7 @@ private:
     frames_ctx->height = height_;
     frames_ctx->initial_pool_size = 0;
     if (encoder_->device_type_ == AV_HWDEVICE_TYPE_D3D11VA) {
-      frames_ctx->initial_pool_size = 1;
+      frames_ctx->initial_pool_size = 3;
       AVD3D11VAFramesContext *frames_hwctx =
           (AVD3D11VAFramesContext *)frames_ctx->hwctx;
       frames_hwctx->BindFlags = D3D11_BIND_RENDER_TARGET;
@@ -474,14 +495,15 @@ void unlockContext(void *lock_ctx) { (void)lock_ctx; }
 extern "C" {
 int ffmpeg_vram_destroy_encoder(FFmpegVRamEncoder *encoder) noexcept;
 
-FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
-                                           DataFormat dataFormat, int32_t width,
-                                           int32_t height, int32_t kbs,
-                                           int32_t framerate, int32_t gop) noexcept {
+FFmpegVRamEncoder *ffmpeg_vram_new_encoder_ex(void *handle, int64_t luid,
+                                              DataFormat dataFormat, int32_t width,
+                                              int32_t height, int32_t kbs,
+                                              int32_t framerate, int32_t gop,
+                                              int32_t bit_depth) noexcept {
   try {
     std::unique_ptr<FFmpegVRamEncoder, decltype(&ffmpeg_vram_destroy_encoder)> encoder(
         new FFmpegVRamEncoder(handle, luid, dataFormat, width,
-                              height, kbs, framerate, gop),
+                              height, kbs, framerate, gop, bit_depth),
         ffmpeg_vram_destroy_encoder);
     if (encoder) {
       if (encoder->init()) {
@@ -491,9 +513,17 @@ FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
   } catch (const std::exception &e) {
     LOG_ERROR(std::string("new FFmpegVRamEncoder failed, ") + std::string(e.what()));
   } catch (...) {
-    LOG_ERROR("ffmpeg_vram_new_encoder: unknown exception");
+    LOG_ERROR("ffmpeg_vram_new_encoder_ex: unknown exception");
   }
   return NULL;
+}
+
+FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
+                                           DataFormat dataFormat, int32_t width,
+                                           int32_t height, int32_t kbs,
+                                           int32_t framerate, int32_t gop) noexcept {
+  return ffmpeg_vram_new_encoder_ex(handle, luid, dataFormat, width, height,
+                                    kbs, framerate, gop, 8);
 }
 
 int ffmpeg_vram_encode(FFmpegVRamEncoder *encoder, void *texture,
@@ -556,15 +586,17 @@ int ffmpeg_vram_set_framerate(FFmpegVRamEncoder *encoder, int32_t framerate) noe
   return -1;
 }
 
-int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
-                            int32_t *outDescNum, DataFormat dataFormat,
-                            int32_t width, int32_t height, int32_t kbs,
-                            int32_t framerate, int32_t gop,
-                            const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
+int ffmpeg_vram_test_encode_ex(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                               int32_t *outDescNum, DataFormat dataFormat,
+                               int32_t width, int32_t height, int32_t kbs,
+                               int32_t framerate, int32_t gop,
+                               int32_t bit_depth,
+                               const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
   try {
     using EncoderPtr = std::unique_ptr<FFmpegVRamEncoder,
                                       decltype(&ffmpeg_vram_destroy_encoder)>;
     int count = 0;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     struct VendorMapping {
        AdapterVendor adapter_vendor;
        int driver_vendor;
@@ -581,14 +613,14 @@ int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxD
         continue;
       for (auto &adapter : adapters.adapters_) {
         int64_t currentLuid = LUID(adapter.get()->desc1_);
-        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
           continue;
         }
         
         EncoderPtr e(
-            ffmpeg_vram_new_encoder(
+            ffmpeg_vram_new_encoder_ex(
                 (void *)adapter.get()->device_.Get(), currentLuid,
-                dataFormat, width, height, kbs, framerate, gop),
+                dataFormat, width, height, kbs, framerate, gop, bit_depth),
             ffmpeg_vram_destroy_encoder);
         if (!e)
           continue;
@@ -616,9 +648,20 @@ int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxD
   } catch (const std::exception &e) {
     LOG_ERROR(std::string("test failed: ") + e.what());
   } catch (...) {
-    LOG_ERROR("ffmpeg_vram_test_encode: unknown exception");
+    LOG_ERROR("ffmpeg_vram_test_encode_ex: unknown exception");
   }
   return -1;
+}
+
+int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                            int32_t *outDescNum, DataFormat dataFormat,
+                            int32_t width, int32_t height, int32_t kbs,
+                            int32_t framerate, int32_t gop,
+                            const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
+  return ffmpeg_vram_test_encode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                                    dataFormat, width, height, kbs, framerate,
+                                    gop, 8, excludedLuids, excludeFormats,
+                                    excludeCount);
 }
 
 } // extern "C"

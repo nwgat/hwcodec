@@ -14,12 +14,18 @@ pub use serde_derive;
 use serde_derive::{Deserialize, Serialize};
 use std::ffi::c_void;
 
+fn default_bit_depth() -> i32 {
+    8
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FeatureContext {
     pub driver: Driver,
     pub vendor: Driver,
     pub luid: i64,
     pub data_format: DataFormat,
+    #[serde(default = "default_bit_depth")]
+    pub bit_depth: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -50,6 +56,8 @@ pub struct DecodeContext {
     pub vendor: Driver,
     pub luid: i64,
     pub data_format: DataFormat,
+    #[serde(default = "default_bit_depth")]
+    pub bit_depth: i32,
 }
 
 unsafe impl Send for DecodeContext {}
@@ -85,6 +93,24 @@ impl Available {
             self.d
                 .iter()
                 .any(|d| d.vendor == vendor && d.data_format == data_format)
+        }
+    }
+
+    pub fn contains_bit_depth(
+        &self,
+        encode: bool,
+        vendor: Driver,
+        data_format: DataFormat,
+        bit_depth: i32,
+    ) -> bool {
+        if encode {
+            self.e.iter().any(|f| {
+                f.vendor == vendor && f.data_format == data_format && f.bit_depth == bit_depth
+            })
+        } else {
+            self.d.iter().any(|d| {
+                d.vendor == vendor && d.data_format == data_format && d.bit_depth == bit_depth
+            })
         }
     }
 }

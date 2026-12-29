@@ -15,6 +15,7 @@ fn removed_sdk_backends_are_rejected() {
                     vendor: driver.clone(),
                     luid: 0,
                     data_format,
+                    bit_depth: 8,
                 },
                 d: DynamicContext {
                     device: None,
@@ -32,6 +33,7 @@ fn removed_sdk_backends_are_rejected() {
                 vendor: driver.clone(),
                 luid: 0,
                 data_format,
+                bit_depth: 8,
             })
             .is_err());
         }
@@ -57,7 +59,11 @@ fn available_vram_backends_use_ffmpeg() {
     for feature in &encoders {
         let decode_context = decoders
             .iter()
-            .find(|d| d.luid == feature.luid && d.data_format == feature.data_format)
+            .find(|d| {
+                d.luid == feature.luid
+                    && d.data_format == feature.data_format
+                    && d.bit_depth == feature.bit_depth
+            })
             .unwrap();
         for (width, height) in [(320, 240), (640, 360)] {
             let mut tool = tool::Tool::new(feature.luid).unwrap();

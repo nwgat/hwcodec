@@ -31,6 +31,7 @@ fn decoder(tool: &mut tool::Tool, feature: &FeatureContext) -> Decoder {
         vendor: feature.vendor.clone(),
         luid: feature.luid,
         data_format: feature.data_format,
+        bit_depth: feature.bit_depth,
     })
     .unwrap()
 }

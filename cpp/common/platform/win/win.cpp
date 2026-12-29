@@ -406,17 +406,20 @@ bool NativeDevice::Query() {
   return false;
 }
 
+void NativeDevice::ResetOutputViews() { cached_output_views_.clear(); }
+
 bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
                            int height,
                            D3D11_VIDEO_PROCESSOR_CONTENT_DESC content_desc,
                            DXGI_COLOR_SPACE_TYPE colorSpace_in,
                            DXGI_COLOR_SPACE_TYPE colorSpace_out,
-                           int arraySlice) {
+                           int arraySlice, int outArraySlice) {
   D3D11_TEXTURE2D_DESC inDesc = {0};
   D3D11_TEXTURE2D_DESC outDesc = {0};
   in->GetDesc(&inDesc);
   out->GetDesc(&outDesc);
   if (memcmp(&last_content_desc_, &content_desc, sizeof(content_desc)) != 0) {
+    ResetOutputViews();
     if (video_processor_enumerator_) {
       video_processor_enumerator_.Reset();
     }
@@ -466,21 +469,43 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
       in, video_processor_enumerator_.Get(), &InputViewDesc,
       inputView.ReleaseAndGetAddressOf()));
 
-  D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC OutputViewDesc;
-  ZeroMemory(&OutputViewDesc, sizeof(OutputViewDesc));
-  OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-  OutputViewDesc.Texture2D.MipSlice = 0;
-  ComPtr<ID3D11VideoProcessorOutputView> outputView = nullptr;
-  HRB(video_device_->CreateVideoProcessorOutputView(
-      out, video_processor_enumerator_.Get(), &OutputViewDesc,
-      outputView.ReleaseAndGetAddressOf()));
+  UINT outSlice = outArraySlice > 0 ? static_cast<UINT>(outArraySlice) : 0;
+  ID3D11VideoProcessorOutputView *outputView = nullptr;
+  for (const auto &entry : cached_output_views_) {
+    if (entry.texture == out && entry.array_slice == outSlice) {
+      outputView = entry.view.Get();
+      break;
+    }
+  }
+  if (!outputView) {
+    if (cached_output_views_.size() >= 16) {
+      cached_output_views_.clear();
+    }
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC OutputViewDesc;
+    ZeroMemory(&OutputViewDesc, sizeof(OutputViewDesc));
+    if (outDesc.ArraySize > 1) {
+      OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2DARRAY;
+      OutputViewDesc.Texture2DArray.MipSlice = 0;
+      OutputViewDesc.Texture2DArray.FirstArraySlice = outSlice;
+      OutputViewDesc.Texture2DArray.ArraySize = 1;
+    } else {
+      OutputViewDesc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+      OutputViewDesc.Texture2D.MipSlice = 0;
+    }
+    ComPtr<ID3D11VideoProcessorOutputView> newOutputView = nullptr;
+    HRB(video_device_->CreateVideoProcessorOutputView(
+        out, video_processor_enumerator_.Get(), &OutputViewDesc,
+        newOutputView.ReleaseAndGetAddressOf()));
+    outputView = newOutputView.Get();
+    cached_output_views_.push_back({out, outSlice, newOutputView});
+  }
 
   D3D11_VIDEO_PROCESSOR_STREAM StreamData;
   ZeroMemory(&StreamData, sizeof(StreamData));
   StreamData.Enable = TRUE;
   StreamData.pInputSurface = inputView.Get();
-  HRB(video_context_->VideoProcessorBlt(video_processor_.Get(),
-                                        outputView.Get(), 0, 1, &StreamData));
+  HRB(video_context_->VideoProcessorBlt(video_processor_.Get(), outputView, 0,
+                                        1, &StreamData));
 
   return true;
 }
@@ -488,7 +513,8 @@ bool NativeDevice::Process(ID3D11Texture2D *in, ID3D11Texture2D *out, int width,
 bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
                               ID3D11Texture2D *nv12Texture, int width,
                               int height, DXGI_COLOR_SPACE_TYPE colorSpace_in,
-                              DXGI_COLOR_SPACE_TYPE colorSpace_out) {
+                              DXGI_COLOR_SPACE_TYPE colorSpace_out,
+                              int outArraySlice) {
   D3D11_TEXTURE2D_DESC bgraDesc = {0};
   D3D11_TEXTURE2D_DESC nv12Desc = {0};
   bgraTexture->GetDesc(&bgraDesc);
@@ -511,7 +537,7 @@ bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
   D3D11_VIDEO_PROCESSOR_CONTENT_DESC contentDesc;
   ZeroMemory(&contentDesc, sizeof(contentDesc));
   contentDesc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
-  contentDesc.InputFrameRate.Numerator = 30;
+  contentDesc.InputFrameRate.Numerator = 60;
   contentDesc.InputFrameRate.Denominator = 1;
   // TODO: width height always same with desc.Width and desc.Height in test,
   // need test for decide to use which one
@@ -521,11 +547,11 @@ bool NativeDevice::BgraToNv12(ID3D11Texture2D *bgraTexture,
   contentDesc.InputHeight = height;
   contentDesc.OutputWidth = width;
   contentDesc.OutputHeight = height;
-  contentDesc.OutputFrameRate.Numerator = 30;
+  contentDesc.OutputFrameRate.Numerator = 60;
   contentDesc.OutputFrameRate.Denominator = 1;
 
   return Process(bgraTexture, nv12Texture, width, height, contentDesc,
-                 colorSpace_in, colorSpace_out, 0);
+                 colorSpace_in, colorSpace_out, 0, outArraySlice);
 }
 
 AdapterVendor NativeDevice::GetVendor() {
@@ -542,20 +568,29 @@ AdapterVendor NativeDevice::GetVendor() {
   }
 }
 
-bool NativeDevice::support_decode(DataFormat format) {
+bool NativeDevice::support_decode(DataFormat format, int32_t bit_depth) {
   const GUID *guid = nullptr;
+  DXGI_FORMAT dxgi_format =
+      (bit_depth == 10) ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12;
   switch (format) {
   case H264:
+    if (bit_depth == 10) {
+      return false;
+    }
     guid = &D3D11_DECODER_PROFILE_H264_VLD_NOFGT;
     break;
   case H265:
-    guid = &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+    guid = (bit_depth == 10) ? &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10
+                             : &D3D11_DECODER_PROFILE_HEVC_VLD_MAIN;
+    break;
+  case AV1:
+    guid = &D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0;
     break;
   default:
     return false;
   }
   BOOL supported = FALSE;
-  if (S_OK != video_device_->CheckVideoDecoderFormat(guid, DXGI_FORMAT_NV12,
+  if (S_OK != video_device_->CheckVideoDecoderFormat(guid, dxgi_format,
                                                      &supported)) {
     return false;
   }
@@ -675,17 +710,47 @@ bool Adapters::Init(AdapterVendor vendor) {
                          (void **)factory1_.ReleaseAndGetAddressOf()));
 
   ComPtr<IDXGIAdapter1> tmpAdapter = nullptr;
+  std::vector<int64_t> seen_luids;
   UINT i = 0;
   while (!FAILED(
       factory1_->EnumAdapters1(i, tmpAdapter.ReleaseAndGetAddressOf()))) {
-    i++;
+    UINT adapter_idx = i++;
     DXGI_ADAPTER_DESC1 desc = DXGI_ADAPTER_DESC1();
-    tmpAdapter->GetDesc1(&desc);
-    if (desc.VendorId == static_cast<UINT>(vendor)) {
-      auto adapter = std::make_unique<Adapter>();
-      if (adapter->Init(tmpAdapter.Get())) {
-        adapters_.push_back(std::move(adapter));
+    if (FAILED(tmpAdapter->GetDesc1(&desc))) {
+      continue;
+    }
+    if (desc.VendorId != static_cast<UINT>(vendor)) {
+      continue;
+    }
+    int64_t luid = LUID(desc);
+    if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) {
+      LOG_INFO(std::string("Skipping non-hardware adapter idx=") +
+               std::to_string(adapter_idx) + " luid=" + std::to_string(luid) +
+               " flags=" + std::to_string(desc.Flags));
+      continue;
+    }
+    bool duplicate = false;
+    for (int64_t seen : seen_luids) {
+      if (seen == luid) {
+        duplicate = true;
+        break;
       }
+    }
+    if (duplicate) {
+      LOG_INFO(std::string("Skipping duplicate adapter idx=") +
+               std::to_string(adapter_idx) + " luid=" + std::to_string(luid));
+      continue;
+    }
+    auto adapter = std::make_unique<Adapter>();
+    if (adapter->Init(tmpAdapter.Get())) {
+      LOG_INFO(std::string("Found adapter idx=") + std::to_string(adapter_idx) +
+               " luid=" + std::to_string(luid) +
+               " device=" + std::to_string(desc.DeviceId) +
+               " vram_mb=" +
+               std::to_string(desc.DedicatedVideoMemory / (1024 * 1024)) +
+               " flags=" + std::to_string(desc.Flags));
+      seen_luids.push_back(luid);
+      adapters_.push_back(std::move(adapter));
     }
   }
 

@@ -42,22 +42,28 @@ public:
   void *device_ = nullptr;
   int64_t luid_ = 0;
   DataFormat dataFormat_;
+  int32_t bit_depth_ = 8;
   std::string name_;
   AVHWDeviceType device_type_ = AV_HWDEVICE_TYPE_D3D11VA;
 
   bool bt709_ = false;
   bool full_range_ = false;
 
-  FFmpegVRamDecoder(void *device, int64_t luid, DataFormat dataFormat) {
+  FFmpegVRamDecoder(void *device, int64_t luid, DataFormat dataFormat,
+                    int32_t bit_depth = 8) {
     device_ = device;
     luid_ = luid;
     dataFormat_ = dataFormat;
+    bit_depth_ = (bit_depth == 10) ? 10 : 8;
     switch (dataFormat) {
     case H264:
       name_ = "h264";
       break;
     case H265:
       name_ = "hevc";
+      break;
+    case AV1:
+      name_ = "av1";
       break;
     default:
       LOG_ERROR(std::string("unsupported data format"));
@@ -114,7 +120,7 @@ public:
         return -1;
       }
     }
-    if (!native_->support_decode(dataFormat_)) {
+    if (!native_->support_decode(dataFormat_, bit_depth_)) {
       LOG_ERROR(std::string("unsupported data format"));
       return -1;
     }
@@ -241,8 +247,10 @@ private:
     }
     D3D11_TEXTURE2D_DESC desc2D;
     texture->GetDesc(&desc2D);
-    if (desc2D.Format != DXGI_FORMAT_NV12) {
-      LOG_ERROR(std::string("only DXGI_FORMAT_NV12 is supported"));
+    if (desc2D.Format != DXGI_FORMAT_NV12 &&
+        !(bit_depth_ == 10 && desc2D.Format == DXGI_FORMAT_P010)) {
+      LOG_ERROR(std::string("unsupported decoded texture format: ") +
+                std::to_string(desc2D.Format));
       return false;
     }
     if (!native_->EnsureTexture(frame->width, frame->height)) {
@@ -331,12 +339,13 @@ extern "C" int ffmpeg_vram_destroy_decoder(FFmpegVRamDecoder *decoder) noexcept 
   return -1;
 }
 
-extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
-                                                      int64_t luid,
-                                                      DataFormat dataFormat) noexcept {
+extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder_ex(void *device,
+                                                         int64_t luid,
+                                                         DataFormat dataFormat,
+                                                         int32_t bit_depth) noexcept {
   try {
     std::unique_ptr<FFmpegVRamDecoder, decltype(&ffmpeg_vram_destroy_decoder)> decoder(
-        new FFmpegVRamDecoder(device, luid, dataFormat),
+        new FFmpegVRamDecoder(device, luid, dataFormat, bit_depth),
         ffmpeg_vram_destroy_decoder);
     if (decoder) {
       if (decoder->reset() == 0) {
@@ -346,9 +355,15 @@ extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
   } catch (std::exception &e) {
     LOG_ERROR(std::string("new decoder exception:") + e.what());
   } catch (...) {
-    LOG_ERROR("ffmpeg_vram_new_decoder: unknown exception");
+    LOG_ERROR("ffmpeg_vram_new_decoder_ex: unknown exception");
   }
   return NULL;
+}
+
+extern "C" FFmpegVRamDecoder *ffmpeg_vram_new_decoder(void *device,
+                                                      int64_t luid,
+                                                      DataFormat dataFormat) noexcept {
+  return ffmpeg_vram_new_decoder_ex(device, luid, dataFormat, 8);
 }
 
 extern "C" int ffmpeg_vram_decode(FFmpegVRamDecoder *decoder,
@@ -369,15 +384,16 @@ extern "C" int ffmpeg_vram_decode(FFmpegVRamDecoder *decoder,
   return HWCODEC_ERR_COMMON;
 }
 
-extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
-                                       int32_t maxDescNum, int32_t *outDescNum,
-                                       DataFormat dataFormat,
-                                       uint8_t *data, int32_t length,
-                                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
+extern "C" int ffmpeg_vram_test_decode_ex(int64_t *outLuids, int32_t *outVendors,
+                                          int32_t maxDescNum, int32_t *outDescNum,
+                                          DataFormat dataFormat, int32_t bit_depth,
+                                          uint8_t *data, int32_t length,
+                                          const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
   try {
     using DecoderPtr = std::unique_ptr<FFmpegVRamDecoder,
                                       decltype(&ffmpeg_vram_destroy_decoder)>;
     int count = 0;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     struct VendorMapping {
       AdapterVendor adapter_vendor;
       int driver_vendor;
@@ -394,22 +410,29 @@ extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
         continue;
       for (auto &adapter : adapters.adapters_) {
         int64_t currentLuid = LUID(adapter.get()->desc1_);
-        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
           continue;
         }
 
         DecoderPtr p(
-            ffmpeg_vram_new_decoder(nullptr, LUID(adapter.get()->desc1_), dataFormat),
+            ffmpeg_vram_new_decoder_ex(nullptr, LUID(adapter.get()->desc1_), dataFormat, bit_depth),
             ffmpeg_vram_destroy_decoder);
         if (!p)
           continue;
-        auto start = util::now();
-        bool succ = ffmpeg_vram_decode(p.get(), data, length, nullptr, nullptr) == 0;
-        int64_t elapsed = util::elapsed_ms(start);
-        if (succ && elapsed < TEST_TIMEOUT_MS) {
+        if (!data || length <= 0) {
+          // Probe-only mode (e.g. AV1 when no embedded sample bitstream is bundled).
           outLuids[count] = LUID(adapter.get()->desc1_);
-          outVendors[count] = (int32_t)vendorMap.driver_vendor;  // Map adapter vendor to driver vendor
+          outVendors[count] = (int32_t)vendorMap.driver_vendor;
           count += 1;
+        } else {
+          auto start = util::now();
+          bool succ = ffmpeg_vram_decode(p.get(), data, length, nullptr, nullptr) == 0;
+          int64_t elapsed = util::elapsed_ms(start);
+          if (succ && elapsed < TEST_TIMEOUT_MS) {
+            outLuids[count] = LUID(adapter.get()->desc1_);
+            outVendors[count] = (int32_t)vendorMap.driver_vendor;  // Map adapter vendor to driver vendor
+            count += 1;
+          }
         }
         if (count >= maxDescNum)
           break;
@@ -422,7 +445,17 @@ extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
   } catch (const std::exception &e) {
     LOG_ERROR(std::string("test failed: ") + e.what());
   } catch (...) {
-    LOG_ERROR("ffmpeg_vram_test_decode: unknown exception");
+    LOG_ERROR("ffmpeg_vram_test_decode_ex: unknown exception");
   }
   return -1;
+}
+
+extern "C" int ffmpeg_vram_test_decode(int64_t *outLuids, int32_t *outVendors,
+                                       int32_t maxDescNum, int32_t *outDescNum,
+                                       DataFormat dataFormat,
+                                       uint8_t *data, int32_t length,
+                                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) noexcept {
+  return ffmpeg_vram_test_decode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                                    dataFormat, 8, data, length, excludedLuids,
+                                    excludeFormats, excludeCount);
 }

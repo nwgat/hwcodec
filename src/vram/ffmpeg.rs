@@ -10,23 +10,51 @@ use crate::{
 };
 
 pub fn possible_support_encoders() -> Vec<InnerEncodeContext> {
-    let dataFormats = vec![H264, H265];
-    let mut v = vec![];
-    for dataFormat in dataFormats.iter() {
-        v.push(InnerEncodeContext {
-            format: dataFormat.clone(),
-        });
-    }
-    v
+    vec![
+        InnerEncodeContext {
+            format: H264,
+            bit_depth: 8,
+        },
+        InnerEncodeContext {
+            format: H265,
+            bit_depth: 8,
+        },
+        InnerEncodeContext {
+            format: H265,
+            bit_depth: 10,
+        },
+        InnerEncodeContext {
+            format: AV1,
+            bit_depth: 8,
+        },
+        InnerEncodeContext {
+            format: AV1,
+            bit_depth: 10,
+        },
+    ]
 }
 
 pub fn possible_support_decoders() -> Vec<InnerDecodeContext> {
-    let codecs = vec![H264, H265];
-    let mut v = vec![];
-    for codec in codecs.iter() {
-        v.push(InnerDecodeContext {
-            data_format: codec.clone(),
-        });
-    }
-    v
+    vec![
+        InnerDecodeContext {
+            data_format: H264,
+            bit_depth: 8,
+        },
+        InnerDecodeContext {
+            data_format: H265,
+            bit_depth: 8,
+        },
+        InnerDecodeContext {
+            data_format: H265,
+            bit_depth: 10,
+        },
+        InnerDecodeContext {
+            data_format: AV1,
+            bit_depth: 8,
+        },
+        InnerDecodeContext {
+            data_format: AV1,
+            bit_depth: 10,
+        },
+    ]
 }

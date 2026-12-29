@@ -30,6 +30,7 @@ static int calculate_offset_length(int pix_fmt, int height, const int *linesize,
     *length = offset[1] + linesize[2] * height / 2;
     break;
   case AV_PIX_FMT_NV12:
+  case AV_PIX_FMT_P010LE:
     offset[0] = linesize[0] * height;
     *length = offset[0] + linesize[1] * height / 2;
     break;
@@ -204,6 +205,7 @@ public:
         LOG_ERROR(std::string("hw_frame_->hw_frames_ctx is NULL"));
         return false;
       }
+      av_frame_unref(hw_frame_);
     }
 
     if (!(frame_ = av_frame_alloc())) {
@@ -276,18 +278,23 @@ public:
     }
     if ((ret = fill_frame(frame_, (uint8_t *)data, length, offset_)) != 0)
       return ret;
-    AVFrame *tmp_frame;
     if (hw_device_type_ != AV_HWDEVICE_TYPE_NONE) {
+      av_frame_unref(hw_frame_);
+      if ((ret = av_hwframe_get_buffer(c_->hw_frames_ctx, hw_frame_, 0)) < 0) {
+        LOG_ERROR(std::string("av_hwframe_get_buffer failed, ret = ") + av_err2str(ret));
+        return ret;
+      }
       if ((ret = av_hwframe_transfer_data(hw_frame_, frame_, 0)) < 0) {
+        av_frame_unref(hw_frame_);
         LOG_ERROR(std::string("av_hwframe_transfer_data failed, ret = ") + av_err2str(ret));
         return ret;
       }
-      tmp_frame = hw_frame_;
-    } else {
-      tmp_frame = frame_;
+      int encode_ret = do_encode(hw_frame_, obj, ms);
+      av_frame_unref(hw_frame_);
+      return encode_ret;
     }
 
-    return do_encode(tmp_frame, obj, ms);
+    return do_encode(frame_, obj, ms);
   }
 
   void free_encoder() {
@@ -322,7 +329,7 @@ private:
     frames_ctx->sw_format = (AVPixelFormat)pixfmt_;
     frames_ctx->width = width_;
     frames_ctx->height = height_;
-    frames_ctx->initial_pool_size = 1;
+    frames_ctx->initial_pool_size = 3;
     if ((err = av_hwframe_ctx_init(hw_frames_ref)) < 0) {
       av_buffer_unref(&hw_frames_ref);
       return err;
@@ -370,6 +377,7 @@ private:
                  const int *const offset) {
     switch (frame->format) {
     case AV_PIX_FMT_NV12:
+    case AV_PIX_FMT_P010LE:
       if (data_length <
           frame->height * (frame->linesize[0] + frame->linesize[1] / 2)) {
         LOG_ERROR(std::string("fill_frame: NV12 data length error. data_length:") +
