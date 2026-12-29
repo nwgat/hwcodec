@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, neodesk-60fps]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-vram:
+    name: Build Windows (vram)
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VCPKG_TRIPLET: x64-windows-static
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+      VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+    steps:
+      - name: Checkout hwcodec
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Checkout NeoDesk vcpkg ports
+        id: ports
+        uses: actions/checkout@v4
+        with:
+          repository: nwgat/neodesk-client
+          ref: main
+          path: ci-ports
+          sparse-checkout: |
+            res/vcpkg
+            res/vcpkg-triplets
+
+      - name: Install LLVM and Clang
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: "15.0.6"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_BINCACHE }}
+          key: vcpkg-win-${{ env.VCPKG_COMMIT_ID }}-${{ steps.ports.outputs.commit }}-${{ hashFiles('.github/vcpkg/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-win-${{ env.VCPKG_COMMIT_ID }}-
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install FFmpeg dependencies
+        shell: bash
+        run: |
+          mkdir -p "$VCPKG_BINCACHE"
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet "$VCPKG_TRIPLET" \
+            --x-manifest-root=".github/vcpkg" \
+            --x-install-root="$VCPKG_ROOT/installed" \
+            --overlay-ports="ci-ports/res/vcpkg" \
+            --overlay-triplets="ci-ports/res/vcpkg-triplets"
+
+      - name: Build hwcodec (vram)
+        shell: bash
+        run: |
+          cargo build --lib --features vram
+          cargo test --lib --features vram --no-run
+
+  linux:
+    name: Build Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VCPKG_TRIPLET: x64-linux
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-linux
+      VCPKG_BINCACHE: "${{ github.workspace }}/vcpkg-bincache"
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
+    steps:
+      - name: Checkout hwcodec
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Checkout NeoDesk vcpkg ports
+        id: ports
+        uses: actions/checkout@v4
+        with:
+          repository: nwgat/neodesk-client
+          ref: main
+          path: ci-ports
+          sparse-checkout: |
+            res/vcpkg
+            res/vcpkg-triplets
+
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-dev libdrm-dev libx11-dev libva-dev \
+            nasm pkg-config ninja-build zip unzip tar curl
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_BINCACHE }}
+          key: vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-${{ steps.ports.outputs.commit }}-${{ hashFiles('.github/vcpkg/vcpkg.json') }}
+          restore-keys: |
+            vcpkg-linux-${{ env.VCPKG_COMMIT_ID }}-
+
+      - name: Setup vcpkg
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+
+      - name: Install FFmpeg dependencies
+        run: |
+          mkdir -p "$VCPKG_BINCACHE"
+          "$VCPKG_ROOT/vcpkg" install \
+            --triplet "$VCPKG_TRIPLET" \
+            --x-manifest-root=".github/vcpkg" \
+            --x-install-root="$VCPKG_ROOT/installed" \
+            --overlay-ports="ci-ports/res/vcpkg" \
+            --overlay-triplets="ci-ports/res/vcpkg-triplets"
+
+      - name: Build hwcodec
+        run: |
+          cargo build --lib
+          cargo test --lib --no-run
