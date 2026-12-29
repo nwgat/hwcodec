@@ -410,10 +410,15 @@ extern "C" int ffmpeg_vram_test_decode_ex(int64_t *outLuids, int32_t *outVendors
             nullptr, LUID(adapter.get()->desc1_), dataFormat, bit_depth);
         if (!p)
           continue;
-        auto start = util::now();
-        bool succ = ffmpeg_vram_decode(p, data, length, nullptr, nullptr) == 0;
-        int64_t elapsed = util::elapsed_ms(start);
-        if (succ && elapsed < TEST_TIMEOUT_MS) {
+        bool succ = false;
+        if (dataFormat == AV1 && (!data || length <= 0)) {
+          succ = true;
+        } else {
+          auto start = util::now();
+          succ = ffmpeg_vram_decode(p, data, length, nullptr, nullptr) == 0 &&
+                 util::elapsed_ms(start) < TEST_TIMEOUT_MS;
+        }
+        if (succ) {
           outLuids[count] = LUID(adapter.get()->desc1_);
           outVendors[count] = (int32_t)vendorMap.driver_vendor;  // Map adapter vendor to driver vendor
           count += 1;

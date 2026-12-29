@@ -178,9 +178,10 @@ pub fn available() -> Vec<DecodeContext> {
         let mut vendors: Vec<i32> = vec![0; crate::vram::MAX_ADATERS];
         let mut desc_count: i32 = 0;
 
-        let data = match input.data_format {
+        let data: &[u8] = match input.data_format {
             H264 => buf264,
             H265 => buf265,
+            AV1 if calls.test_ex.is_some() => &[],
             _ => {
                 debug!("Unsupported data format: {:?}, skipping", input.data_format);
                 continue;
@@ -192,6 +193,12 @@ pub fn available() -> Vec<DecodeContext> {
             .map(|(luid, format)| (*luid, *format))
             .unzip();
 
+        let data_ptr = if data.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            data.as_ptr() as *mut u8
+        };
+
         let result = unsafe {
             if let Some(test_ex) = calls.test_ex {
                 test_ex(
@@ -201,7 +208,7 @@ pub fn available() -> Vec<DecodeContext> {
                     &mut desc_count,
                     input.data_format as i32,
                     input.bit_depth,
-                    data.as_ptr() as *mut u8,
+                    data_ptr,
                     data.len() as _,
                     excluded_luids.as_ptr(),
                     exclude_formats.as_ptr(),
