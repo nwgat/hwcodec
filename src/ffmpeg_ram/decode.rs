@@ -141,7 +141,9 @@ impl Decoder {
             frame.linesize.push(linesizes[2]);
 
             frames.push(frame);
-        } else if pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 as c_int {
+        } else if pixfmt == AVPixelFormat::AV_PIX_FMT_NV12 as c_int
+            || pixfmt == AVPixelFormat::AV_PIX_FMT_P010LE as c_int
+        {
             let y = from_raw_parts(datas[0], (linesizes[0] * height) as usize).to_vec();
             let uv = from_raw_parts(datas[1], (linesizes[1] * height / 2) as usize).to_vec();
 

@@ -52,12 +52,15 @@ private:
 
 public:
   AMFDecoder(void *device, int64_t luid, amf::AMF_MEMORY_TYPE memoryTypeOut,
-             amf_wstring codec, amf::AMF_SURFACE_FORMAT textureFormatOut) {
+             amf_wstring codec, amf::AMF_SURFACE_FORMAT textureFormatOut,
+             int32_t bit_depth = 8) {
     device_ = device;
     luid_ = luid;
     AMFMemoryType_ = memoryTypeOut;
     textureFormatOut_ = textureFormatOut;
     codec_ = codec;
+    decodeFormatOut_ =
+        (bit_depth == 10) ? amf::AMF_SURFACE_P010 : amf::AMF_SURFACE_NV12;
   }
 
   ~AMFDecoder() {}
@@ -337,6 +340,9 @@ bool convert_codec(DataFormat lhs, amf_wstring &rhs) {
   case H265:
     rhs = AMFVideoDecoderHW_H265_HEVC;
     break;
+  case AV1:
+    rhs = AMFVideoDecoderHW_AV1;
+    break;
   default:
     LOG_ERROR(std::string("unsupported codec: ") + std::to_string(lhs));
     return false;
@@ -365,20 +371,28 @@ int amf_destroy_decoder(void *decoder) {
   return -1;
 }
 
-void *amf_new_decoder(void *device, int64_t luid,
-                      DataFormat dataFormat) {
+void *amf_new_decoder_ex(void *device, int64_t luid,
+                         DataFormat dataFormat, int32_t bit_depth) {
   AMFDecoder *dec = NULL;
   try {
+    if (bit_depth != 8 && bit_depth != 10) {
+      LOG_ERROR(std::string("unsupported bit depth: ") + std::to_string(bit_depth));
+      return NULL;
+    }
+    if (dataFormat == H264 && bit_depth != 8) {
+      LOG_ERROR(std::string("H264 only supports 8-bit decoding"));
+      return NULL;
+    }
     amf_wstring codecStr;
     amf::AMF_MEMORY_TYPE memory;
-    amf::AMF_SURFACE_FORMAT surfaceFormat;
     if (!convert_api(memory)) {
       return NULL;
     }
     if (!convert_codec(dataFormat, codecStr)) {
       return NULL;
     }
-    dec = new AMFDecoder(device, luid, memory, codecStr, amf::AMF_SURFACE_BGRA);
+    dec = new AMFDecoder(device, luid, memory, codecStr, amf::AMF_SURFACE_BGRA,
+                         bit_depth);
     if (dec) {
       if (dec->initialize() == AMF_OK) {
         return dec;
@@ -395,6 +409,11 @@ void *amf_new_decoder(void *device, int64_t luid,
   return NULL;
 }
 
+void *amf_new_decoder(void *device, int64_t luid,
+                      DataFormat dataFormat) {
+  return amf_new_decoder_ex(device, luid, dataFormat, 8);
+}
+
 int amf_decode(void *decoder, uint8_t *data, int32_t length,
                DecodeCallback callback, void *obj) {
   try {
@@ -408,22 +427,24 @@ int amf_decode(void *decoder, uint8_t *data, int32_t length,
   return HWCODEC_ERR_COMMON;
 }
 
-int amf_test_decode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
-                    int32_t *outDescNum, DataFormat dataFormat,
-                    uint8_t *data, int32_t length, const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+int amf_test_decode_ex(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                       int32_t *outDescNum, DataFormat dataFormat,
+                       int32_t bit_depth, uint8_t *data, int32_t length,
+                       const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
   try {
     Adapters adapters;
     if (!adapters.Init(ADAPTER_VENDOR_AMD))
       return -1;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     int count = 0;
     for (auto &adapter : adapters.adapters_) {
       int64_t currentLuid = LUID(adapter.get()->desc1_);
-      if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+      if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
         continue;
       }
       
-      AMFDecoder *p = (AMFDecoder *)amf_new_decoder(
-          nullptr, currentLuid, dataFormat);
+      AMFDecoder *p = (AMFDecoder *)amf_new_decoder_ex(
+          nullptr, currentLuid, dataFormat, bit_depth);
       if (!p)
         continue;
       auto start = util::now();
@@ -446,6 +467,14 @@ int amf_test_decode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
     LOG_ERROR(std::string("test failed: ") + e.what());
   }
   return -1;
+}
+
+int amf_test_decode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                    int32_t *outDescNum, DataFormat dataFormat,
+                    uint8_t *data, int32_t length, const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+  return amf_test_decode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                            dataFormat, 8, data, length, excludedLuids,
+                            excludeFormats, excludeCount);
 }
 
 } // extern "C"

@@ -76,13 +76,14 @@ public:
   int32_t kbs_;
   int32_t framerate_;
   int32_t gop_;
+  int32_t bit_depth_ = 8;
 
   const int align_ = 0;
   const bool full_range_ = false;
   const bool bt709_ = false;
   FFmpegVRamEncoder(void *handle, int64_t luid, DataFormat dataFormat,
                     int32_t width, int32_t height, int32_t kbs,
-                    int32_t framerate, int32_t gop) {
+                    int32_t framerate, int32_t gop, int32_t bit_depth = 8) {
     handle_ = handle;
     luid_ = luid;
     dataFormat_ = dataFormat;
@@ -91,6 +92,7 @@ public:
     kbs_ = kbs;
     framerate_ = framerate;
     gop_ = gop;
+    bit_depth_ = bit_depth;
   }
 
   ~FFmpegVRamEncoder() {}
@@ -294,7 +296,19 @@ public:
 
 private:
   bool choose_encoder(AdapterVendor vendor) {
+    if (bit_depth_ != 8 && bit_depth_ != 10) {
+      LOG_ERROR(std::string("Unsupported bit depth: ") + std::to_string(bit_depth_));
+      return false;
+    }
+    if (dataFormat_ == H264 && bit_depth_ != 8) {
+      LOG_ERROR(std::string("H264 only supports 8-bit encoding"));
+      return false;
+    }
     if (ADAPTER_VENDOR_NVIDIA == vendor) {
+      if (bit_depth_ != 8) {
+        LOG_ERROR(std::string("NVENC 10-bit VRAM encoding not implemented yet"));
+        return false;
+      }
       const char *name = nullptr;
       if (dataFormat_ == H264) {
         name = "h264_nvenc";
@@ -314,15 +328,23 @@ private:
         name = "h264_amf";
       } else if (dataFormat_ == H265) {
         name = "hevc_amf";
+      } else if (dataFormat_ == AV1) {
+        name = "av1_amf";
       } else {
         LOG_ERROR(std::string("Unsupported data format: ") + std::to_string(dataFormat_));
         return false;
       }
+      AVPixelFormat sw_pixfmt =
+          (bit_depth_ == 10) ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
       encoder_ = std::make_unique<Encoder>(
           EncoderDriver::AMF, name, AV_HWDEVICE_TYPE_D3D11VA,
-          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, AV_PIX_FMT_NV12);
+          AV_HWDEVICE_TYPE_NONE, AV_PIX_FMT_D3D11, sw_pixfmt);
       return true;
     } else if (ADAPTER_VENDOR_INTEL == vendor) {
+      if (bit_depth_ != 8) {
+        LOG_ERROR(std::string("QSV 10-bit VRAM encoding not implemented yet"));
+        return false;
+      }
       const char *name = nullptr;
       if (dataFormat_ == H264) {
         name = "h264_qsv";
@@ -379,10 +401,13 @@ private:
       ID3D11Texture2D *texture2D = (ID3D11Texture2D *)encode_texture_;
       D3D11_TEXTURE2D_DESC desc;
       texture2D->GetDesc(&desc);
-      if (desc.Format != DXGI_FORMAT_NV12) {
+      DXGI_FORMAT expected_format =
+          (encoder_->sw_pixfmt_ == AV_PIX_FMT_P010) ? DXGI_FORMAT_P010
+                                                    : DXGI_FORMAT_NV12;
+      if (desc.Format != expected_format) {
         LOG_ERROR(std::string("convert: texture format mismatch, ") +
                   std::to_string(desc.Format) +
-                  " != " + std::to_string(DXGI_FORMAT_NV12));
+                  " != " + std::to_string(expected_format));
         return false;
       }
       DXGI_COLOR_SPACE_TYPE colorSpace_in =
@@ -461,14 +486,15 @@ void unlockContext(void *lock_ctx) { (void)lock_ctx; }
 } // namespace
 
 extern "C" {
-FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
-                                           DataFormat dataFormat, int32_t width,
-                                           int32_t height, int32_t kbs,
-                                           int32_t framerate, int32_t gop) {
+FFmpegVRamEncoder *ffmpeg_vram_new_encoder_ex(void *handle, int64_t luid,
+                                              DataFormat dataFormat, int32_t width,
+                                              int32_t height, int32_t kbs,
+                                              int32_t framerate, int32_t gop,
+                                              int32_t bit_depth) {
   FFmpegVRamEncoder *encoder = NULL;
   try {
     encoder = new FFmpegVRamEncoder(handle, luid, dataFormat, width,
-                                    height, kbs, framerate, gop);
+                                    height, kbs, framerate, gop, bit_depth);
     if (encoder) {
       if (encoder->init()) {
         return encoder;
@@ -483,6 +509,14 @@ FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
     encoder = NULL;
   }
   return NULL;
+}
+
+FFmpegVRamEncoder *ffmpeg_vram_new_encoder(void *handle, int64_t luid,
+                                           DataFormat dataFormat, int32_t width,
+                                           int32_t height, int32_t kbs,
+                                           int32_t framerate, int32_t gop) {
+  return ffmpeg_vram_new_encoder_ex(handle, luid, dataFormat, width, height,
+                                    kbs, framerate, gop, 8);
 }
 
 int ffmpeg_vram_encode(FFmpegVRamEncoder *encoder, void *texture,
@@ -525,13 +559,15 @@ int ffmpeg_vram_set_framerate(FFmpegVRamEncoder *encoder, int32_t framerate) {
   return -1;
 }
 
-int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
-                            int32_t *outDescNum, DataFormat dataFormat,
-                            int32_t width, int32_t height, int32_t kbs,
-                            int32_t framerate, int32_t gop,
-                            const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+int ffmpeg_vram_test_encode_ex(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                               int32_t *outDescNum, DataFormat dataFormat,
+                               int32_t width, int32_t height, int32_t kbs,
+                               int32_t framerate, int32_t gop,
+                               int32_t bit_depth,
+                               const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
   try {
     int count = 0;
+    int32_t format_key = (bit_depth == 10) ? ((int32_t)dataFormat + 100) : (int32_t)dataFormat;
     struct VendorMapping {
        AdapterVendor adapter_vendor;
        int driver_vendor;
@@ -548,13 +584,13 @@ int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxD
         continue;
       for (auto &adapter : adapters.adapters_) {
         int64_t currentLuid = LUID(adapter.get()->desc1_);
-        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, dataFormat)) {
+        if (util::skip_test(excludedLuids, excludeFormats, excludeCount, currentLuid, format_key)) {
           continue;
         }
         
-        FFmpegVRamEncoder *e = (FFmpegVRamEncoder *)ffmpeg_vram_new_encoder(
+        FFmpegVRamEncoder *e = (FFmpegVRamEncoder *)ffmpeg_vram_new_encoder_ex(
             (void *)adapter.get()->device_.Get(), currentLuid,
-            dataFormat, width, height, kbs, framerate, gop);
+            dataFormat, width, height, kbs, framerate, gop, bit_depth);
         if (!e)
           continue;
         if (e->native_->EnsureTexture(e->width_, e->height_)) {
@@ -585,6 +621,17 @@ int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxD
     LOG_ERROR(std::string("test failed: ") + e.what());
   }
   return -1;
+}
+
+int ffmpeg_vram_test_encode(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNum,
+                            int32_t *outDescNum, DataFormat dataFormat,
+                            int32_t width, int32_t height, int32_t kbs,
+                            int32_t framerate, int32_t gop,
+                            const int64_t *excludedLuids, const int32_t *excludeFormats, int32_t excludeCount) {
+  return ffmpeg_vram_test_encode_ex(outLuids, outVendors, maxDescNum, outDescNum,
+                                    dataFormat, width, height, kbs, framerate,
+                                    gop, 8, excludedLuids, excludeFormats,
+                                    excludeCount);
 }
 
 } // extern "C"

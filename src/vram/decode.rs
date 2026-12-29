@@ -34,11 +34,23 @@ impl Decoder {
             FFMPEG => ffmpeg::decode_calls(),
         };
         unsafe {
-            let codec = (calls.new)(
-                ctx.device.unwrap_or(std::ptr::null_mut()),
-                ctx.luid,
-                ctx.data_format as i32,
-            );
+            let codec = if let Some(new_ex) = calls.new_ex {
+                new_ex(
+                    ctx.device.unwrap_or(std::ptr::null_mut()),
+                    ctx.luid,
+                    ctx.data_format as i32,
+                    ctx.bit_depth,
+                )
+            } else {
+                if ctx.bit_depth != 8 {
+                    return Err(());
+                }
+                (calls.new)(
+                    ctx.device.unwrap_or(std::ptr::null_mut()),
+                    ctx.luid,
+                    ctx.data_format as i32,
+                )
+            };
             if codec.is_null() {
                 return Err(());
             }
@@ -140,6 +152,7 @@ pub fn available() -> Vec<DecodeContext> {
             vendor: driver, // Initially set vendor same as driver, will be updated by test results
             data_format: n.data_format,
             luid: 0,
+            bit_depth: n.bit_depth,
         })
         .collect();
 
@@ -150,15 +163,15 @@ pub fn available() -> Vec<DecodeContext> {
 
     for input in inputs {
         debug!(
-            "Testing vram decoder: driver={:?}, format={:?}",
-            input.driver, input.data_format
+            "Testing vram decoder: driver={:?}, format={:?}, bit_depth={}",
+            input.driver, input.data_format, input.bit_depth
         );
 
-        let test = match input.driver {
-            NV => nv::decode_calls().test,
-            AMF => amf::decode_calls().test,
-            MFX => mfx::decode_calls().test,
-            FFMPEG => ffmpeg::decode_calls().test,
+        let calls = match input.driver {
+            NV => nv::decode_calls(),
+            AMF => amf::decode_calls(),
+            MFX => mfx::decode_calls(),
+            FFMPEG => ffmpeg::decode_calls(),
         };
 
         let mut luids: Vec<i64> = vec![0; crate::vram::MAX_ADATERS];
@@ -180,18 +193,36 @@ pub fn available() -> Vec<DecodeContext> {
             .unzip();
 
         let result = unsafe {
-            test(
-                luids.as_mut_ptr(),
-                vendors.as_mut_ptr(),
-                luids.len() as _,
-                &mut desc_count,
-                input.data_format as i32,
-                data.as_ptr() as *mut u8,
-                data.len() as _,
-                excluded_luids.as_ptr(),
-                exclude_formats.as_ptr(),
-                exclude_luid_formats.len() as i32,
-            )
+            if let Some(test_ex) = calls.test_ex {
+                test_ex(
+                    luids.as_mut_ptr(),
+                    vendors.as_mut_ptr(),
+                    luids.len() as _,
+                    &mut desc_count,
+                    input.data_format as i32,
+                    input.bit_depth,
+                    data.as_ptr() as *mut u8,
+                    data.len() as _,
+                    excluded_luids.as_ptr(),
+                    exclude_formats.as_ptr(),
+                    exclude_luid_formats.len() as i32,
+                )
+            } else if input.bit_depth == 8 {
+                (calls.test)(
+                    luids.as_mut_ptr(),
+                    vendors.as_mut_ptr(),
+                    luids.len() as _,
+                    &mut desc_count,
+                    input.data_format as i32,
+                    data.as_ptr() as *mut u8,
+                    data.len() as _,
+                    excluded_luids.as_ptr(),
+                    exclude_formats.as_ptr(),
+                    exclude_luid_formats.len() as i32,
+                )
+            } else {
+                continue;
+            }
         };
 
         if result == 0 {
@@ -200,6 +231,11 @@ pub fn available() -> Vec<DecodeContext> {
                     "vram decoder test passed: driver={:?}, adapters={}",
                     input.driver, desc_count
                 );
+                let format_key = if input.bit_depth == 10 {
+                    input.data_format as i32 + 100
+                } else {
+                    input.data_format as i32
+                };
                 for i in 0..desc_count as usize {
                     let mut input = input.clone();
                     input.luid = luids[i];
@@ -213,8 +249,9 @@ pub fn available() -> Vec<DecodeContext> {
                                 vendors[i]
                             );
                             continue;
-                        },                    };
-                    exclude_luid_formats.push((luids[i], input.data_format as i32));
+                        },
+                    };
+                    exclude_luid_formats.push((luids[i], format_key));
                     outputs.push(input);
                 }
             }

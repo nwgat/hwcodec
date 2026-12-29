@@ -30,6 +30,7 @@ static int calculate_offset_length(int pix_fmt, int height, const int *linesize,
     *length = offset[1] + linesize[2] * height / 2;
     break;
   case AV_PIX_FMT_NV12:
+  case AV_PIX_FMT_P010LE:
     offset[0] = linesize[0] * height;
     *length = offset[0] + linesize[1] * height / 2;
     break;
@@ -376,6 +377,7 @@ private:
                  const int *const offset) {
     switch (frame->format) {
     case AV_PIX_FMT_NV12:
+    case AV_PIX_FMT_P010LE:
       if (data_length <
           frame->height * (frame->linesize[0] + frame->linesize[1] / 2)) {
         LOG_ERROR(std::string("fill_frame: NV12 data length error. data_length:") +

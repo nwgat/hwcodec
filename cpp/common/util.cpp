@@ -58,7 +58,18 @@ void set_av_codec_ctx(AVCodecContext *c, const std::string &name, int kbs,
   if (name.find("h264") != std::string::npos) {
     c->profile = FF_PROFILE_H264_HIGH;
   } else if (name.find("hevc") != std::string::npos) {
-    c->profile = FF_PROFILE_HEVC_MAIN;
+    if (c->profile == FF_PROFILE_UNKNOWN) {
+      if (c->sw_pix_fmt == AV_PIX_FMT_P010 ||
+          c->sw_pix_fmt == AV_PIX_FMT_P010LE) {
+        c->profile = FF_PROFILE_HEVC_MAIN_10;
+      } else {
+        c->profile = FF_PROFILE_HEVC_MAIN;
+      }
+    }
+  } else if (name.find("av1") != std::string::npos) {
+    if (c->profile == FF_PROFILE_UNKNOWN) {
+      c->profile = FF_PROFILE_AV1_MAIN;
+    }
   }
 }
 
@@ -82,7 +93,8 @@ bool set_lantency_free(void *priv_data, const std::string &name) {
     av_opt_set_int(priv_data, "filler_data", 0, 0);
     if (name.find("h264") != std::string::npos) {
       av_opt_set_int(priv_data, "frame_skipping", 0, 0);
-    } else if (name.find("hevc") != std::string::npos) {
+    } else if (name.find("hevc") != std::string::npos ||
+               name.find("av1") != std::string::npos) {
       av_opt_set_int(priv_data, "skip_frame", 0, 0);
     }
   }

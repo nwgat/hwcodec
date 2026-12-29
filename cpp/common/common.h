@@ -20,6 +20,7 @@ enum SurfaceFormat {
   SURFACE_FORMAT_BGRA,
   SURFACE_FORMAT_RGBA,
   SURFACE_FORMAT_NV12,
+  SURFACE_FORMAT_P010,
 };
 
 enum DataFormat {
