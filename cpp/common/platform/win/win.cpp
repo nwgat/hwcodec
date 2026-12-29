@@ -706,17 +706,47 @@ bool Adapters::Init(AdapterVendor vendor) {
                          (void **)factory1_.ReleaseAndGetAddressOf()));
 
   ComPtr<IDXGIAdapter1> tmpAdapter = nullptr;
+  std::vector<int64_t> seen_luids;
   UINT i = 0;
   while (!FAILED(
       factory1_->EnumAdapters1(i, tmpAdapter.ReleaseAndGetAddressOf()))) {
-    i++;
+    UINT adapter_idx = i++;
     DXGI_ADAPTER_DESC1 desc = DXGI_ADAPTER_DESC1();
-    tmpAdapter->GetDesc1(&desc);
-    if (desc.VendorId == static_cast<UINT>(vendor)) {
-      auto adapter = std::make_unique<Adapter>();
-      if (adapter->Init(tmpAdapter.Get())) {
-        adapters_.push_back(std::move(adapter));
+    if (FAILED(tmpAdapter->GetDesc1(&desc))) {
+      continue;
+    }
+    if (desc.VendorId != static_cast<UINT>(vendor)) {
+      continue;
+    }
+    int64_t luid = LUID(desc);
+    if (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE)) {
+      LOG_INFO(std::string("Skipping non-hardware adapter idx=") +
+               std::to_string(adapter_idx) + " luid=" + std::to_string(luid) +
+               " flags=" + std::to_string(desc.Flags));
+      continue;
+    }
+    bool duplicate = false;
+    for (int64_t seen : seen_luids) {
+      if (seen == luid) {
+        duplicate = true;
+        break;
       }
+    }
+    if (duplicate) {
+      LOG_INFO(std::string("Skipping duplicate adapter idx=") +
+               std::to_string(adapter_idx) + " luid=" + std::to_string(luid));
+      continue;
+    }
+    auto adapter = std::make_unique<Adapter>();
+    if (adapter->Init(tmpAdapter.Get())) {
+      LOG_INFO(std::string("Found adapter idx=") + std::to_string(adapter_idx) +
+               " luid=" + std::to_string(luid) +
+               " device=" + std::to_string(desc.DeviceId) +
+               " vram_mb=" +
+               std::to_string(desc.DedicatedVideoMemory / (1024 * 1024)) +
+               " flags=" + std::to_string(desc.Flags));
+      seen_luids.push_back(luid);
+      adapters_.push_back(std::move(adapter));
     }
   }
 

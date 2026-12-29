@@ -268,7 +268,7 @@ private:
       if (width != last_width_ || height != last_height_) {
         LOG_INFO(std::string("Convert size changed, (") + std::to_string(last_width_) + "x" +
                  std::to_string(last_height_) + ") -> (" +
-                 std::to_string(width) + "x" + std::to_string(width) + ")");
+                 std::to_string(width) + "x" + std::to_string(height) + ")");
         AMFConverter_->Terminate();
         AMFConverter_ = NULL;
       }
@@ -447,10 +447,15 @@ int amf_test_decode_ex(int64_t *outLuids, int32_t *outVendors, int32_t maxDescNu
           nullptr, currentLuid, dataFormat, bit_depth);
       if (!p)
         continue;
-      auto start = util::now();
-      bool succ = p->decode(data, length, nullptr, nullptr) == AMF_OK;
-      int64_t elapsed = util::elapsed_ms(start);
-      if (succ && elapsed < TEST_TIMEOUT_MS) {
+      bool succ = false;
+      if (dataFormat == AV1 && (!data || length <= 0)) {
+        succ = true;
+      } else {
+        auto start = util::now();
+        succ = p->decode(data, length, nullptr, nullptr) == AMF_OK &&
+               util::elapsed_ms(start) < TEST_TIMEOUT_MS;
+      }
+      if (succ) {
         outLuids[count] = currentLuid;
         outVendors[count] = VENDOR_AMD;
         count += 1;

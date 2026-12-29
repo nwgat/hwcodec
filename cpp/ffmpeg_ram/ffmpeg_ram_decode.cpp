@@ -79,10 +79,14 @@ public:
     hw_device_ctx_ = NULL;
   }
   int reset() {
+    static_assert(AV_PIX_FMT_P010LE == 158,
+                  "AV_PIX_FMT_P010LE must match cpp/common/ffmpeg_ffi.h");
     if (name_.find("h264") != std::string::npos) {
       data_format_ = DataFormat::H264;
     } else if (name_.find("hevc") != std::string::npos) {
       data_format_ = DataFormat::H265;
+    } else if (name_.find("av1") != std::string::npos) {
+      data_format_ = DataFormat::AV1;
     } else {
       LOG_ERROR(std::string("unsupported data format:") + name_);
       return -1;
