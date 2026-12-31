@@ -481,7 +481,18 @@ private:
         AMF_CHECK_RETURN(res, "SetProperty AMF_VIDEO_ENCODER_AV1_LEVEL failed");
       }
 
-      // color
+      // color: input BGRA from DXGI desktop capture is full-range sRGB / BT.709.
+      // Explicitly tag input transfer/primaries/profile so AMF does not apply
+      // an unintended PQ/HDR transform when encoding 10-bit AV1 from BGRA.
+      AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_INPUT_COLOR_PROFILE,
+          AMF_VIDEO_CONVERTER_COLOR_PROFILE_FULL_709);
+      AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_INPUT_TRANSFER_CHARACTERISTIC,
+          AMF_COLOR_TRANSFER_CHARACTERISTIC_BT709);
+      AMFEncoder_->SetProperty<amf_int64>(
+          AMF_VIDEO_ENCODER_AV1_INPUT_COLOR_PRIMARIES,
+          AMF_COLOR_PRIMARIES_BT709);
       res = AMFEncoder_->SetProperty<amf_int64>(
           AMF_VIDEO_ENCODER_AV1_OUTPUT_COLOR_PROFILE,
           bt709_ ? (full_range_ ? AMF_VIDEO_CONVERTER_COLOR_PROFILE_FULL_709
