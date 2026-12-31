@@ -96,7 +96,12 @@ bool set_lantency_free(void *priv_data, const std::string &name) {
     }
     av_opt_set(priv_data, "usage", "ultralowlatency", 0);
     av_opt_set(priv_data, "quality", "speed", 0);
-    av_opt_set_int(priv_data, "latency", 1, 0);
+    if (name.find("av1") != std::string::npos) {
+      av_opt_set(priv_data, "latency", "lowest_latency", 0);
+      av_opt_set(priv_data, "header_insertion_mode", "frame", 0);
+    } else {
+      av_opt_set_int(priv_data, "latency", 1, 0);
+    }
     av_opt_set_int(priv_data, "filler_data", 0, 0);
     if (name.find("h264") != std::string::npos) {
       av_opt_set_int(priv_data, "frame_skipping", 0, 0);

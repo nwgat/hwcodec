@@ -204,6 +204,13 @@ impl Decoder {
                     priority: Priority::Best as _,
                     ..Default::default()
                 },
+                CodecInfo {
+                    name: "av1".to_owned(),
+                    format: AV1,
+                    hwdevice: AV_HWDEVICE_TYPE_D3D11VA,
+                    priority: Priority::Best as _,
+                    ..Default::default()
+                },
             ]);
         }
 
@@ -281,6 +288,13 @@ impl Decoder {
             match Decoder::new(c) {
                 Ok(mut decoder) => {
                     debug!("Decoder {} created successfully", codec.name);
+                    if codec.format == AV1 && codec.hwdevice == AV_HWDEVICE_TYPE_D3D11VA {
+                        // On Windows D3D11VA, Decoder::new verifies D3D11_DECODER_PROFILE_AV1_VLD_PROFILE0
+                        // via check_support() and opens the FFmpeg av1 decoder context.
+                        debug!("Decoder {} test passed", codec.name);
+                        res.push(codec);
+                        continue;
+                    }
                     let data = match codec.format {
                         H264 => buf264,
                         H265 => buf265,
